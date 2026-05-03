@@ -143,7 +143,7 @@ def selected_scatter(ev, periods, label, has_pgv, path):
         ok = np.isfinite(x) & np.isfinite(y) & (x > 0) & (y > 0)
         x, y = x[ok], y[ok]
         l = lims(np.r_[x, y], positive=True)
-        ax.scatter(x, y, s=10, alpha=0.35, color=COL[0], edgecolors="none")
+        ax.scatter(x, y, s=20, alpha=0.65, color=COL[0], edgecolors="none")
         ax.plot(l, l, color="#222222", linestyle="--", linewidth=1, alpha=0.8)
         ax.set(xscale="log", yscale="log", xlim=l, ylim=l)
         ax.grid(True, which="both", alpha=0.2)
@@ -235,7 +235,7 @@ def attenuation(df, periods, label, path):
         for j, b in enumerate(bins.cat.categories):
             s = d[bins == b]
             if len(s):
-                h = ax.scatter(s["Joyner-Boore Dist. (km)"], s[col], s=14, alpha=0.5, color=COL[j], edgecolors="none", label=str(b))
+                h = ax.scatter(s["Joyner-Boore Dist. (km)"], s[col], s=14, alpha=0.65, color=COL[j], edgecolors="none", label=str(b))
                 if str(b) not in labels:
                     handles.append(h); labels.append(str(b))
         rg = np.geomspace(xl[0], xl[1], 250)
@@ -263,7 +263,7 @@ def resid_plot(xraw, yt, yp, names, label, path):
         for j, (fn, fi) in enumerate(feats):
             ax = axes[i, j]
             x, r = xraw[:, fi], res[:, i]
-            ax.scatter(x, r, alpha=0.28, s=16, color=COL[0], edgecolors="none", label="Sample residuals")
+            ax.scatter(x, r, alpha=0.5, s=16, color=COL[0], edgecolors="none", label="Sample residuals")
             order = np.argsort(x)
             chunks = np.array_split(order, 10)
             cen, mu, sd = [], [], []
