@@ -394,7 +394,26 @@ model.eval()
 
 ---
 
-## Tutorial 2: Ground Motion Prediction Models
+## TabNet: Multi-Target Transfer Learning (NGA to Himalaya) ⭐
+
+This project leverages the **TabNet** architecture to perform deep learning-based ground motion prediction with cross-regional transfer learning.
+
+### Architecture & Models
+- **Source Model**: 92-output model trained on the NGA-West2 dataset.
+- **Transfer Learning**: Pretrained NGA weights are utilized to fine-tune a 27-output model for the Himalayan region.
+- **Model Visualization**: ONNX exports of the networks are available in the `others/` directory for inspection with **Netron**.
+
+### Centralized Plotting Suite
+A robust plotting library is available in `plotting/` for automated diagram generation:
+- **Accuracy**: Logic is synchronized with the primary research notebooks.
+- **Visuals**: Enhanced scatter boldness and proper physical unit (g) scaling via inverse transforms.
+- **Components**: EDA, $R^2$ performance, Parametric Spectra, Attenuation, Residual Diagnostics, and Sigma Decomposition.
+
+**Full Documentation**:
+- [TabNet Project Details](docs/TABNET.md)
+- [Plotting Suite Guide](docs/PLOTTING.md)
+
+---
 
 ### Objectives
 1. Load and preprocess large-scale seismic database
