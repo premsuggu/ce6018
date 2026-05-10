@@ -135,6 +135,20 @@ def load_evaluation_data():
         def predict_fn(x_scaled):
             with torch.no_grad():
                 return model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
+
+    elif MODEL_TYPE == 'lstm':
+        sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
+        from lstm import LSTMRegressor, LSTM_CONFIG
+        static_dim = 2 if DATASET_TYPE == 'nga' else 1
+        seq_len = len(output_cols) - static_dim
+        model = LSTMRegressor(len(XCOLS), static_dim, seq_len, LSTM_CONFIG).to(DEVICE)
+        checkpoint = torch.load(ACTIVE_MODEL_PATH, map_location=DEVICE, weights_only=False)
+        model.load_state_dict(checkpoint['model_state_dict'])
+        model.eval()
+
+        def predict_fn(x_scaled):
+            with torch.no_grad():
+                return model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
     else:
         raise NotImplementedError(f"Model loading logic not implemented for MODEL_TYPE='{MODEL_TYPE}'")
 
