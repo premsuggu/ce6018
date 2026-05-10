@@ -1,29 +1,45 @@
 import numpy as np
-
-from core import PLOTS, data, eval_scaled, models, predict
-from kit import sigma_curve
-from tables import sigma_parts
-
-
-OUT = PLOTS / "sigma"
-
+from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
+import kit
 
 def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-    d = data()
-    ms = models()
-    src = eval_scaled(d["src"]["yte_s"], predict(ms["src"], d["src"]["xte"]), d["src"]["sy"], "Source model")
-    tr = eval_scaled(d["tr"]["yte_s"], predict(ms["tr"], d["tr"]["xte"]), d["tr"]["sy"], "Transfer model")
-
-    _, _, tau_s, phi_s = sigma_parts(d["src"]["df_test"], src["y_true_log"], src["y_pred_log"], "NGA")
-    _, _, tau_t, phi_t = sigma_parts(d["tr"]["df_test"], tr["y_true_log"], tr["y_pred_log"], "HIM")
-    sig_s = np.sqrt(np.nan_to_num(tau_s) ** 2 + np.nan_to_num(phi_s) ** 2)
-    sig_t = np.sqrt(np.nan_to_num(tau_t) ** 2 + np.nan_to_num(phi_t) ** 2)
-
-    sigma_curve(np.r_[0, d["src"]["periods"]], np.r_[sig_s[0], sig_s[2:]], np.r_[tau_s[0], tau_s[2:]], np.r_[phi_s[0], phi_s[2:]], "Source model sigma decomposition", OUT / "src_sigma.png")
-    sigma_curve(np.r_[0, d["tr"]["periods"]], sig_t, tau_t, phi_t, "Transfer model sigma decomposition", OUT / "tr_sigma.png")
-    print("saved:", OUT)
-
+    data = load_evaluation_data()
+    ev = data['ev']
+    periods = data['periods']
+    offset = data['offset']
+    
+    y_true_log = ev["y_true_log"]
+    y_pred_log = ev["y_pred_log"]
+    
+    # Total sigma is standard deviation of residuals
+    residuals = y_true_log - y_pred_log
+    total_sigma = np.std(residuals, axis=0, ddof=1)
+    
+    # We will slice to get only the period columns + PGA
+    # The output format is typically [PGA, PGV, T1, T2...] or [PGA, T1, T2...]
+    # Periods array corresponds to T1, T2...
+    # So we want indices [0, offset, offset+1, ...]
+    indices = [0] + list(range(offset, offset + len(periods)))
+    
+    sigma_plot = total_sigma[indices]
+    
+    # For now, tau and phi are zeros (not decomposed)
+    tau_plot = np.zeros_like(sigma_plot)
+    phi_plot = np.zeros_like(sigma_plot)
+    
+    # The periods array for plot_sigma_curves includes PGA as 0.0
+    plot_periods = np.concatenate(([0.0], periods))
+    
+    kit.plot_sigma_curves(
+        plot_periods, 
+        sigma_plot, 
+        tau_plot, 
+        phi_plot, 
+        f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} Total Sigma", 
+        PLOTS_DIR / "sigma.png"
+    )
+    
+    print("Sigma plots saved successfully.")
 
 if __name__ == "__main__":
     main()

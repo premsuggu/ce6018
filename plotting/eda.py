@@ -1,21 +1,17 @@
-from core import PLOTS, data
-from kit import eda_frame, eda_panel, mr_scatter
-
-
-OUT = PLOTS / "eda"
-
+from pathlib import Path
+from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR, _eda_frame
+import kit
 
 def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-    d = data()
-    src = eda_frame(d["nga_raw"], True)
-    tr = eda_frame(d["him_raw"], False)
-    eda_panel(src, "NGA-West2", OUT / "src_eda.png")
-    eda_panel(tr, "Himalayan", OUT / "tr_eda.png")
-    mr_scatter(src, "NGA-West2", OUT / "src_mr.png")
-    mr_scatter(tr, "Himalayan", OUT / "tr_mr.png")
-    print("saved:", OUT)
-
+    data = load_evaluation_data()
+    df_clean = data['df_clean']
+    
+    # 1. EDA Panel
+    df_eda = _eda_frame(df_clean, is_source=(DATASET_TYPE=='nga'))
+    kit.eda_panel(df_eda, f"Dataset: {DATASET_TYPE.upper()}", PLOTS_DIR / "eda_panel.png")
+    kit.mr_scatter(df_eda, f"Dataset: {DATASET_TYPE.upper()}", PLOTS_DIR / "mr_scatter.png")
+    
+    print("EDA plots saved successfully.")
 
 if __name__ == "__main__":
     main()
