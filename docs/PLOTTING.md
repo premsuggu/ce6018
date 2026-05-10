@@ -1,36 +1,31 @@
-# Plotting Suite Documentation
+# Universal Plotting Suite
 
-This project contains a centralized suite of plotting scripts located in the `plotting/` directory. These scripts are designed to generate publication-quality diagrams for the TabNet models and dataset analysis.
+This project features a decoupled, configuration-driven plotting engine designed to support all current and future models (ANN, TabNet, LSTM, GAN, etc.).
 
 ## Directory Structure
-- `plotting/core.py`: Core utilities, data loading, and shared configuration.
-- `plotting/kit.py`: Plotting components and logic (synchronized with the `tabnet_himalaya2.ipynb` notebook).
-- `plotting/eda.py`: Generates dataset distribution and M-R scatter plots.
-- `plotting/eval.py`: Generates R² performance bars, observed vs. predicted scatters, and spectral comparisons.
-- `plotting/spectra.py`: Generates parametric spectral studies (varying Magnitude, Distance, Site, and Mechanism).
-- `plotting/att.py`: Generates focused attenuation curves with binned data.
-- `plotting/resid.py`: Generates binned residual diagnostic subplots.
-- `plotting/sigma.py`: Generates sigma decomposition curves (Total, Tau, Phi).
-- `plotting/explain.py`: Generates feature importance and SHAP analysis diagrams.
-- `plotting/tables.py`: Generates CSV evaluation tables and metrics.
+- `plotting/config.py`: **The Control Center.** Define your active model path, model type, and dataset here.
+- `plotting/kit.py`: A library of "dumb" plotting functions that only take raw numeric arrays.
+- `plotting/run_plots.py`: Master runner that executes all plots at once.
+- Individual scripts:
+    - `plotting/eda.py`: Dataset distribution and M-R scatter plots.
+    - `plotting/spectra.py`: R2 scores, prediction scatters, spectral bands, and parametric study panels.
+    - `plotting/resid.py`: Residual diagnostic plots with **equal-count binning and 1-sigma bars**.
+    - `plotting/att.py`: Focused attenuation curves with data scatter.
+    - `plotting/explain.py`: Global feature importance and SHAP analysis.
+    - `plotting/sigma.py`: Total sigma decomposition curves.
 
-## Key Visual Improvements
-- **Synchronized Logic**: All plotting logic matches the `tabnet_himalaya2.ipynb` notebook exactly.
-- **Physical Units**: Parametric plots correctly use inverse scaling to show results in physical units (g).
-- **Bold Scatter Points**: Scatter points in evaluation and attenuation plots are enhanced with increased size and opacity for better visibility in reports.
-- **Robust Mechanism Mapping**: Implemented a comprehensive rake-angle based mapping for fault mechanisms (Strike-slip, Normal, Thrust).
+## How to Generate Plots
+1. Open `plotting/config.py` and set your variables:
+    ```python
+    ACTIVE_MODEL_PATH = 'results/models/ann/ann_model.pt'
+    MODEL_TYPE = 'ann'
+    DATASET_TYPE = 'nga'
+    ```
+2. Run the suite:
+    - **All plots**: `python plotting/run_plots.py`
+    - **Specific plot**: `python plotting/spectra.py`
 
-## Usage
-Run the scripts from the project root:
-```powershell
-python plotting/eda.py
-python plotting/eval.py
-python plotting/spectra.py
-python plotting/att.py
-python plotting/resid.py
-python plotting/sigma.py
-python plotting/explain.py
-python plotting/tables.py
-```
-
-Outputs are saved in the `plots/` directory and `results/tabnet-himalaya2/tables/`.
+## Design Principles
+- **Total Decoupling**: Plotting functions in `kit.py` have zero knowledge of model architectures or data loaders.
+- **Single Source of Truth**: All model/dataset configuration is centralized in `config.py`.
+- **Automatic Overwrite**: Plots are saved to the `plots/` directory with static names, ensuring you only ever keep the results of your most recent evaluation run.
