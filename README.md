@@ -49,3 +49,7 @@ All training scripts (`ann.py`, `tabnet_src.py`, etc.) support a standardized li
 - **Framework**: PyTorch with CUDA support.
 - **Key Libraries**: `pytorch-tabnet`, `scikit-learn`, `shap`, `pandas`, `matplotlib`.
 - **Fast Data Loading**: Powered by `python-calamine`.
+
+# Team
+- Prem
+- Aneesh
