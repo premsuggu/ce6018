@@ -14,8 +14,8 @@ from utils import DEVICE
 # ==========================================
 # 1. CONFIGURATION
 # ==========================================
-ACTIVE_MODEL_PATH = 'results\models\\ann\\ann_model.pt'
-MODEL_TYPE = 'ann'  # 'tabnet', 'ann', 'lstm', 'cgan', etc.
+ACTIVE_MODEL_PATH = 'results\models\\gan\\gan_model.pt'
+MODEL_TYPE = 'gan'  # 'tabnet', 'ann', 'lstm', 'cgan', etc.
 DATASET_TYPE = 'nga'   # 'nga' (Source) or 'him' (Transfer)
 
 PLOTS_DIR = Path("plots")
@@ -149,6 +149,20 @@ def load_evaluation_data():
         def predict_fn(x_scaled):
             with torch.no_grad():
                 return model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
+
+    elif MODEL_TYPE == 'gan':
+        sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
+        from gan import Generator, GAN_CONFIG
+        model = Generator(len(XCOLS), GAN_CONFIG['noise_dim'], len(output_cols), GAN_CONFIG['g_hidden_dims']).to(DEVICE)
+        checkpoint = torch.load(ACTIVE_MODEL_PATH, map_location=DEVICE, weights_only=False)
+        model.load_state_dict(checkpoint['netG_state_dict'])
+        model.eval()
+
+        def predict_fn(x_scaled):
+            with torch.no_grad():
+                x_t = torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)
+                z = torch.randn(x_t.size(0), GAN_CONFIG['noise_dim'], device=DEVICE)
+                return model(x_t, z).cpu().numpy()
     else:
         raise NotImplementedError(f"Model loading logic not implemented for MODEL_TYPE='{MODEL_TYPE}'")
 
