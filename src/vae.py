@@ -6,7 +6,7 @@ import torch.optim as optim
 from torch.utils.data import TensorDataset, DataLoader
 from sklearn.preprocessing import StandardScaler, PolynomialFeatures
 
-from data_loader import load_data, get_train_val_test_split
+from data_loader import load_dataset
 from utils import (
     DEVICE, evaluate_predictions, log_domain_mse_loss, 
     spectral_smoothness_penalty_from_scaled
@@ -16,6 +16,7 @@ from utils import (
 # Configuration
 # -----------------------------
 MODEL_SAVE_DIR = 'results/models/vae'
+DATASET_NAME = 'nga'
 VAE_CONFIG = {
     'enc_hidden_dims': [1024, 512, 256],
     'dec_hidden_dims': [256, 512, 1024],
@@ -25,9 +26,9 @@ VAE_CONFIG = {
     'batch_size': 128,
     'weight_decay': 1e-4,
     'smoothness_lambda': 0.05,
-    'kld_weight': 1e-5,  # Push for higher reconstruction capability
+    'kld_weight': 1e-5,
 }
-VAE_MAX_EPOCHS = 400
+VAE_MAX_EPOCHS = 1
 VAE_PATIENCE = 50
 
 # --- Workflow Flags ---
@@ -93,47 +94,42 @@ class VAERegressor(nn.Module):
 def main():
     os.makedirs(MODEL_SAVE_DIR, exist_ok=True)
     
-    # Load data
-    df_clean, period_cols = load_data()
-
-    input_cols = ['Magnitude', 'log10_R_hyp', 'Fault', 'log10_Vs30', 'Depth']
-    output_cols = [f'log10_{p}' for p in period_cols]
-
-    X = df_clean[input_cols].values
-    y = df_clean[output_cols].values
+    # Load standardized data bundle
+    data = load_dataset(DATASET_NAME)
     
-    X_tr, X_val, X_te, y_tr, y_val, y_te, _, _, _ = get_train_val_test_split(X, y)
+    X_tr, X_val, X_te = data['X_train'], data['X_val'], data['X_test']
+    y_tr, y_val, y_te = data['y_train'], data['y_val'], data['y_test']
 
-    # 1. Polynomial Features
+    # Polynomial Features
     poly = PolynomialFeatures(degree=3, include_bias=False)
     X_tr_poly = poly.fit_transform(X_tr)
     X_val_poly = poly.transform(X_val)
     X_te_poly = poly.transform(X_te)
 
-    # 2. Fit scalers
+    # Fit scalers
     scaler_X, scaler_y = StandardScaler(), StandardScaler()
     X_tr_s = scaler_X.fit_transform(X_tr_poly)
     y_tr_s = scaler_y.fit_transform(y_tr)
-    
     X_val_s = scaler_X.transform(X_val_poly)
     y_val_s = scaler_y.transform(y_val)
     X_te_s = scaler_X.transform(X_te_poly)
     y_te_s = scaler_y.transform(y_te)
 
-    model_path = os.path.join(MODEL_SAVE_DIR, 'vae_model.pt')
-    model = VAERegressor(X_tr_s.shape[1], len(output_cols), VAE_CONFIG).to(DEVICE)
+    model_path = os.path.join(MODEL_SAVE_DIR, f'vae_model_{DATASET_NAME}.pt')
+    model = VAERegressor(X_tr_s.shape[1], data['output_dim'], VAE_CONFIG).to(DEVICE)
     
     optimizer = optim.AdamW(model.parameters(), lr=VAE_CONFIG['lr'], weight_decay=VAE_CONFIG['weight_decay'])
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=15)
 
     should_train = True
     if os.path.exists(model_path) and not FORCE_RETRAIN:
+        print(f"Loading existing VAE model: {model_path}")
         checkpoint = torch.load(model_path, map_location=DEVICE, weights_only=False)
         model.load_state_dict(checkpoint['model_state_dict'])
         should_train = False
 
     if should_train:
-        print(f"Training VAE model with {len(output_cols)} targets...")
+        print(f"Training VAE model for {DATASET_NAME} with {data['output_dim']} targets...")
         ds = TensorDataset(torch.tensor(X_tr_s, dtype=torch.float32), torch.tensor(y_tr_s, dtype=torch.float32))
         dl = DataLoader(ds, batch_size=VAE_CONFIG['batch_size'], shuffle=True)
         
@@ -145,7 +141,6 @@ def main():
 
         for epoch in range(VAE_MAX_EPOCHS):
             model.train()
-            train_recons = 0.0
             for xb, yb in dl:
                 if xb.size(0) == 1: continue 
                 
@@ -155,29 +150,24 @@ def main():
                 
                 recon_loss = log_domain_mse_loss(yp, yb, scaler_y) + \
                              VAE_CONFIG['smoothness_lambda'] * spectral_smoothness_penalty_from_scaled(yp, scaler_y, 0)
-                
-                kld_loss = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp())
-                kld_loss = kld_loss / xb.size(0)
+                kld_loss = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp()) / xb.size(0)
                 
                 loss = recon_loss + VAE_CONFIG['kld_weight'] * kld_loss
                 loss.backward()
                 optimizer.step()
-                
-                train_recons += recon_loss.item()
                 
             model.eval()
             with torch.no_grad():
                 vyp, v_mu, v_logvar = model(X_val_t)
                 val_recon = log_domain_mse_loss(vyp, y_val_t, scaler_y) + \
                            VAE_CONFIG['smoothness_lambda'] * spectral_smoothness_penalty_from_scaled(vyp, scaler_y, 0)
-                
                 v_kld = -0.5 * torch.sum(1 + v_logvar - v_mu.pow(2) - v_logvar.exp()) / X_val_t.size(0)
                 val_loss = (val_recon + VAE_CONFIG['kld_weight'] * v_kld).item()
 
             scheduler.step(val_loss)
             
             if epoch == 0 or (epoch + 1) % 20 == 0:
-                print(f"Epoch {epoch+1:03d} | Val Loss: {val_loss:.6f} | Val Recon: {val_recon.item():.6f} | LR: {optimizer.param_groups[0]['lr']:.2e}")
+                print(f"Epoch {epoch+1:03d} | Val Loss: {val_loss:.6f}")
 
             if val_loss < best_val - 1e-5:
                 best_val, wait = val_loss, 0
@@ -185,26 +175,20 @@ def main():
             else:
                 wait += 1
                 if wait >= VAE_PATIENCE:
-                    print(f"Early stopping at epoch {epoch+1}")
                     break
 
         if best_state:
             model.load_state_dict(best_state)
-            torch.save({
-                'model_state_dict': best_state,
-                'optimizer_state_dict': optimizer.state_dict(),
-            }, model_path)
-            print(f"Model saved to {model_path}")
+            torch.save({'model_state_dict': best_state}, model_path)
 
     # Final Evaluation
     model.eval()
     with torch.no_grad():
         x_te_t = torch.tensor(X_te_s, dtype=torch.float32, device=DEVICE)
         mu, _ = model.encode(x_te_t)
-        # Using mu directly serves as the most likely robust response mapping 
         pred_te_s = model.decode(mu, x_te_t).cpu().numpy()
     
-    evaluate_predictions(y_te_s, pred_te_s, scaler_y, "VAE Model Test Evaluation")
+    evaluate_predictions(y_te_s, pred_te_s, scaler_y, f"VAE - {DATASET_NAME.upper()} Test Evaluation")
 
 if __name__ == '__main__':
     main()

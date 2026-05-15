@@ -6,7 +6,7 @@ import torch.optim as optim
 from torch.utils.data import TensorDataset, DataLoader
 from sklearn.preprocessing import StandardScaler
 
-from data_loader import load_nga_data, get_train_val_test_split
+from data_loader import load_dataset
 from utils import (
     DEVICE, evaluate_predictions, log_domain_mse_loss, 
     spectral_smoothness_penalty_from_scaled
@@ -16,6 +16,7 @@ from utils import (
 # Configuration
 # -----------------------------
 MODEL_SAVE_DIR = 'results/models/ann'
+DATASET_NAME = 'esm' # Change to 'esm' to test dynamic I/O
 ANN_CONFIG = {
     'hidden_dims': [512, 256, 128],
     'dropout': 0.1,
@@ -29,7 +30,8 @@ ANN_PATIENCE = 30
 
 # --- Workflow Flags ---
 FORCE_RETRAIN = False
-CONTINUE_TRAINING = False
+CONTINUE_TRAINING = True
+
 
 # -----------------------------
 # Model Architecture
@@ -58,20 +60,11 @@ class ANNRegressor(nn.Module):
 def main():
     os.makedirs(MODEL_SAVE_DIR, exist_ok=True)
     
-    # Load NGA data
-    nga_clean, nga_period_cols = load_nga_data()
-
-    input_cols = [
-        'Earthquake Magnitude', 'Joyner-Boore Dist. (km)',
-        'Mechanism Based on Rake Angle', 'NEHRP_Class_Encoded',
-        'log10_Vs30_proxy', 'log10_Rjb',
-    ]
-    output_cols = ['log10_PGA', 'log10_PGV'] + [f'log10_{p}' for p in nga_period_cols]
-
-    X = nga_clean[input_cols].values
-    y = nga_clean[output_cols].values
+    # Load standardized data bundle
+    data = load_dataset(DATASET_NAME)
     
-    X_tr, X_val, X_te, y_tr, y_val, y_te, _, _, _ = get_train_val_test_split(X, y)
+    X_tr, X_val, X_te = data['X_train'], data['X_val'], data['X_test']
+    y_tr, y_val, y_te = data['y_train'], data['y_val'], data['y_test']
 
     # Fit scalers
     scaler_X, scaler_y = StandardScaler(), StandardScaler()
@@ -83,8 +76,8 @@ def main():
     X_te_s = scaler_X.transform(X_te)
     y_te_s = scaler_y.transform(y_te)
 
-    model_path = os.path.join(MODEL_SAVE_DIR, 'ann_model.pt')
-    model = ANNRegressor(len(input_cols), len(output_cols), ANN_CONFIG['hidden_dims'], ANN_CONFIG['dropout']).to(DEVICE)
+    model_path = os.path.join(MODEL_SAVE_DIR, f'ann_model_{DATASET_NAME}.pt')
+    model = ANNRegressor(data['input_dim'], data['output_dim'], ANN_CONFIG['hidden_dims'], ANN_CONFIG['dropout']).to(DEVICE)
     
     optimizer = optim.AdamW(model.parameters(), lr=ANN_CONFIG['lr'], weight_decay=ANN_CONFIG['weight_decay'])
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.6, patience=10)
@@ -102,7 +95,7 @@ def main():
             print(f"Continuing training for {ANN_MAX_EPOCHS} epochs...")
 
     if should_train:
-        print(f"Training ANN model with {len(output_cols)} targets...")
+        print(f"Training ANN model for {DATASET_NAME} with {data['output_dim']} targets...")
         ds = TensorDataset(torch.tensor(X_tr_s, dtype=torch.float32), torch.tensor(y_tr_s, dtype=torch.float32))
         dl = DataLoader(ds, batch_size=ANN_CONFIG['batch_size'], shuffle=True)
         
@@ -159,7 +152,7 @@ def main():
     with torch.no_grad():
         pred_te_s = model(torch.tensor(X_te_s, dtype=torch.float32, device=DEVICE)).cpu().numpy()
     
-    evaluate_predictions(y_te_s, pred_te_s, scaler_y, "ANN Model Test Evaluation")
+    evaluate_predictions(y_te_s, pred_te_s, scaler_y, f"ANN Model {DATASET_NAME.upper()} Test Evaluation")
 
 if __name__ == '__main__':
     main()

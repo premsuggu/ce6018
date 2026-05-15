@@ -7,7 +7,7 @@ from sklearn.preprocessing import StandardScaler
 
 # Add parent directory to path for cross-module imports
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-from data_loader import load_nga_data, get_train_val_test_split
+from data_loader import load_dataset
 from utils import evaluate_predictions, log_domain_mse_loss, spectral_smoothness_penalty_from_scaled
 from tabnet_core import MODEL_SAVE_DIR, build_tabnet_regressor
 
@@ -26,49 +26,43 @@ SOURCE_CONFIG = {
     'scheduler_gamma': 0.85,
     'smoothness_lambda': 0.02,
 }
-SOURCE_MAX_EPOCHS = 200
+SOURCE_MAX_EPOCHS = 1
 SOURCE_PATIENCE = 40
 
 # --- Workflow Flags ---
-FORCE_RETRAIN_SOURCE = False    # If True, starts from scratch even if model exists
-CONTINUE_TRAINING_SOURCE = False # If True and model exists, loads and continues training
+FORCE_RETRAIN_SOURCE = True    # Set to True to align with new data loader schema
+CONTINUE_TRAINING_SOURCE = False 
 
 def main():
     os.makedirs(MODEL_SAVE_DIR, exist_ok=True)
     
-    nga_clean, nga_period_cols = load_nga_data()
-
-    input_cols = [
-        'Earthquake Magnitude', 'Joyner-Boore Dist. (km)',
-        'Mechanism Based on Rake Angle', 'NEHRP_Class_Encoded',
-        'log10_Vs30_proxy', 'log10_Rjb',
-    ]
-    source_output_cols = ['log10_PGA', 'log10_PGV'] + [f'log10_{p}' for p in nga_period_cols]
-
-    X = nga_clean[input_cols].values
-    y = nga_clean[source_output_cols].values
+    # Load standardized data bundle
+    data = load_dataset('nga')
     
-    X_tr, X_val, X_test, y_tr, y_val, y_test, _, _, _ = get_train_val_test_split(X, y)
+    X_tr, X_val, X_te = data['X_train'], data['X_val'], data['X_test']
+    y_tr, y_val, y_te = data['y_train'], data['y_val'], data['y_test']
 
-    # Fit scalers on training data
+    # Fit scalers
     scaler_X, scaler_y = StandardScaler(), StandardScaler()
-    X_tr_scaled = scaler_X.fit_transform(X_tr)
-    y_tr_scaled = scaler_y.fit_transform(y_tr)
-
-    # Transform validation and test sets
-    X_val_scaled = scaler_X.transform(X_val)
-    X_test_scaled = scaler_X.transform(X_test)
-    y_val_scaled = scaler_y.transform(y_val)
-    y_test_scaled = scaler_y.transform(y_test)
+    X_tr_s = scaler_X.fit_transform(X_tr)
+    y_tr_s = scaler_y.fit_transform(y_tr)
+    
+    X_val_s = scaler_X.transform(X_val)
+    X_te_s = scaler_X.transform(X_te)
+    y_val_s = scaler_y.transform(y_val)
+    y_te_s = scaler_y.transform(y_te)
 
     source_model_path = os.path.join(MODEL_SAVE_DIR, 'source_model_tabnet')
     source_model_zip = f'{source_model_path}.zip'
 
-    model = build_tabnet_regressor(SOURCE_CONFIG, len(input_cols), len(source_output_cols))
+    model = build_tabnet_regressor(SOURCE_CONFIG, data['input_dim'], data['output_dim'])
 
     def source_custom_loss(y_pred, y_true):
         mse_log = log_domain_mse_loss(y_pred, y_true, scaler_y)
-        smooth_loss = spectral_smoothness_penalty_from_scaled(y_pred, scaler_y, sa_start_idx=2)
+        sa_start_idx = 0
+        if 'log10_pga' in data['output_cols']: sa_start_idx += 1
+        if 'log10_pgv' in data['output_cols']: sa_start_idx += 1
+        smooth_loss = spectral_smoothness_penalty_from_scaled(y_pred, scaler_y, sa_start_idx=sa_start_idx)
         return mse_log + SOURCE_CONFIG['smoothness_lambda'] * smooth_loss
 
     should_train = True
@@ -76,24 +70,21 @@ def main():
         print(f"Loading existing source model: {source_model_zip}")
         model.load_model(source_model_zip)
         if not CONTINUE_TRAINING_SOURCE:
-            print("Evaluation only (set CONTINUE_TRAINING_SOURCE=True to train further).")
+            print("Evaluation only.")
             should_train = False
-        else:
-            print(f"Continuing training for {SOURCE_MAX_EPOCHS} more epochs...")
 
     if should_train:
-        print(f"Training source model with {len(source_output_cols)} targets...")
-        batch_size = int(min(SOURCE_CONFIG['batch_size'], max(2, len(X_tr_scaled))))
+        print(f"Training TabNet source model for nga with {data['output_dim']} targets...")
+        batch_size = int(min(SOURCE_CONFIG['batch_size'], max(2, len(X_tr_s))))
         
-        # Override optimizer and scheduler
         model.optimizer_fn = optim.AdamW
         model.optimizer_params = {'lr': SOURCE_CONFIG['lr'], 'weight_decay': SOURCE_CONFIG.get('weight_decay', 0.0)}
         model.scheduler_fn = optim.lr_scheduler.StepLR
         model.scheduler_params = {'step_size': SOURCE_CONFIG['scheduler_step_size'], 'gamma': SOURCE_CONFIG['scheduler_gamma']}
 
         model.fit(
-            X_tr_scaled, y_tr_scaled,
-            eval_set=[(X_val_scaled, y_val_scaled)],
+            X_tr_s, y_tr_s,
+            eval_set=[(X_val_s, y_val_s)],
             eval_metric=['mse'],
             max_epochs=SOURCE_MAX_EPOCHS,
             patience=SOURCE_PATIENCE,
@@ -103,10 +94,9 @@ def main():
             loss_fn=source_custom_loss,
         )
         model.save_model(source_model_path)
-        print(f"Source model saved to {source_model_zip}")
 
-    pred_test_scaled = model.predict(X_test_scaled)
-    evaluate_predictions(y_test_scaled, pred_test_scaled, scaler_y, "Source Model Test Evaluation")
+    pred_test_scaled = model.predict(X_te_s)
+    evaluate_predictions(y_te_s, pred_test_scaled, scaler_y, "TabNet Source Model NGA Test Evaluation")
 
 if __name__ == '__main__':
     main()
