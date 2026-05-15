@@ -8,7 +8,7 @@ This repository provides a modular, production-ready framework for seismic groun
 
 ### 1. Models (`src/`)
 The source code is organized for maximum modularity and reusability:
-- **`src/data_loader.py`**: Centralized engine for loading and cleaning NGA and Himalayan datasets. It handles all Excel/CSV reading, log-transformations, and train/test splitting.
+- **`src/data_loader.py`**: Registry-driven `UnifiedDataLoader` supporting Excel, CSV, and MAT (ESM) formats with automated log-transformations and dynamic I/O discovery.
 - **`src/utils.py`**: Shared utilities for all models, including log-domain loss functions, spectral smoothness penalties, and physical unit evaluation (R2, MAE, RMSE, MAPE).
 - **`src/ann.py`**: Standalone implementation of a multi-output Artificial Neural Network.
 - **`src/tabnet/`**: Isolated directory for TabNet implementations, including cross-regional transfer learning logic (NGA to Himalaya).
