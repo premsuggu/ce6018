@@ -16,7 +16,7 @@ from utils import (
 # Configuration
 # -----------------------------
 MODEL_SAVE_DIR = 'results/models/ann'
-DATASET_NAME = 'esm' # Change to 'esm' to test dynamic I/O
+DATASET_NAME = 'nga' 
 ANN_CONFIG = {
     'hidden_dims': [512, 256, 128],
     'dropout': 0.1,
