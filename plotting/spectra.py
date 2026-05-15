@@ -13,6 +13,7 @@ def main():
     scaler_X = data['scaler_X']
     scaler_y = data['scaler_y']
     df_clean = data['df_clean']
+    poly = data['poly']
     
     # 2. Evaluation
     kit.r2_bars(ev["r2_per_output"], f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} R2 Scores", PLOTS_DIR / "r2_scores.png")
@@ -23,6 +24,9 @@ def main():
     def generate_synthetic_predictions(mw, rjb, mech, cls):
         x = build_input_vector(data['input_cols'], mag=mw, dist=rjb, mech=mech, cls=cls)
         x_scaled = scaler_X.transform(x)
+        # Apply polynomial features if needed
+        if poly is not None:
+            x_scaled = poly.transform(x_scaled)
         y_s = predict_fn(x_scaled)
         y_log = scaler_y.inverse_transform(y_s)[0]
         sa_vals = 10 ** y_log[offset:offset + len(periods)]

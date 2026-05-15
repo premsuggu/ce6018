@@ -20,8 +20,8 @@ DATASET_NAME = 'nga'
 BNN_CONFIG = {
 	'hidden_dims': [512, 512, 256, 128],
 	'dropout': 0.2,
-	'lr': 0.0008,
-	'batch_size': 128,
+	'lr': 0.003,
+	'batch_size': 16,
 	'weight_decay': 2e-5,
 	'smoothness_lambda': 0.02,
 	'mc_samples': 50,

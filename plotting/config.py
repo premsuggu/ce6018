@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import torch
 from pathlib import Path
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import StandardScaler, PolynomialFeatures
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
@@ -14,9 +14,9 @@ from utils import DEVICE
 # ==========================================
 # 1. CONFIGURATION
 # ==========================================
-ACTIVE_MODEL_PATH = os.path.join('results', 'models', 'ann', 'ann_model_esm.pt')
-MODEL_TYPE = 'ann'  # 'tabnet', 'ann', 'lstm', 'cgan', etc.
-DATASET_TYPE = 'esm'   # 'nga' (Source), 'him' (Transfer), or 'esm'
+ACTIVE_MODEL_PATH = "results\\models\\ann\\ann_model_nga.pt"
+MODEL_TYPE = 'ann'  # 'tabnet', 'ann', 'lstm', 'cgan', 'vae', 'cvae', 'bnn', 'gan'
+DATASET_TYPE = 'nga'   # 'nga' (Source), 'him' (Transfer), or 'esm'
 
 PLOTS_DIR = Path('plots')
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -93,7 +93,7 @@ def load_evaluation_data():
     df_test = df_clean.iloc[idx_te].reset_index(drop=True)
     
     periods = np.array(splits['periods'])
-    has_pgv = 'pgv' in splits['output_cols']
+    has_pgv = 'log10_pgv' in splits['output_cols']
     offset = 2 if has_pgv else 1
     
     scaler_X = StandardScaler()
@@ -119,6 +119,17 @@ def load_evaluation_data():
     print('Loading model and generating predictions...')
     input_dim = splits['input_dim']
     output_dim = splits['output_dim']
+    
+    # Models that use polynomial features (degree=3)
+    uses_poly = MODEL_TYPE in ['cgan', 'vae', 'cvae', 'pca_ann']
+    if uses_poly:
+        poly = PolynomialFeatures(degree=3, include_bias=False)
+        X_tr_scaled = poly.fit_transform(X_tr_scaled)
+        X_te_scaled = poly.transform(X_te_scaled)
+        input_dim_actual = X_tr_scaled.shape[1]
+    else:
+        poly = None
+        input_dim_actual = input_dim
     
     if MODEL_TYPE == 'tabnet':
         from pytorch_tabnet.tab_model import TabNetRegressor
@@ -179,6 +190,55 @@ def load_evaluation_data():
         def predict_fn(x_scaled):
             with torch.no_grad():
                 return model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
+
+    elif MODEL_TYPE == 'cgan':
+        sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
+        from cgan import Generator, CGAN_CONFIG
+        model = Generator(input_dim_actual, output_dim, CGAN_CONFIG).to(DEVICE)
+        checkpoint = torch.load(ACTIVE_MODEL_PATH, map_location=DEVICE, weights_only=False)
+        model.load_state_dict(checkpoint['g_state_dict'])
+        model.eval()
+
+        def predict_fn(x_scaled):
+            with torch.no_grad():
+                return model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
+
+    elif MODEL_TYPE == 'vae':
+        sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
+        from vae import VAERegressor, VAE_CONFIG
+        model = VAERegressor(input_dim_actual, output_dim, VAE_CONFIG).to(DEVICE)
+        checkpoint = torch.load(ACTIVE_MODEL_PATH, map_location=DEVICE, weights_only=False)
+        model.load_state_dict(checkpoint['model_state_dict'])
+        model.eval()
+
+        def predict_fn(x_scaled):
+            with torch.no_grad():
+                x_t = torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)
+                return model(x_t)[0].cpu().numpy()
+
+    elif MODEL_TYPE == 'cvae':
+        sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
+        from cvae import CAERegressor, CAE_CONFIG
+        model = CAERegressor(input_dim_actual, output_dim, CAE_CONFIG).to(DEVICE)
+        checkpoint = torch.load(ACTIVE_MODEL_PATH, map_location=DEVICE, weights_only=False)
+        model.load_state_dict(checkpoint['model_state_dict'])
+        model.eval()
+
+        def predict_fn(x_scaled):
+            with torch.no_grad():
+                return model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
+
+    elif MODEL_TYPE == 'pca_ann':
+        sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
+        from pca import PCARegressor, CONFIG as PCA_CONFIG
+        model = PCARegressor(input_dim_actual, output_dim, PCA_CONFIG['hidden_dims'], PCA_CONFIG['dropout']).to(DEVICE)
+        checkpoint = torch.load(ACTIVE_MODEL_PATH, map_location=DEVICE, weights_only=False)
+        model.load_state_dict(checkpoint['model_state_dict'])
+        model.eval()
+
+        def predict_fn(x_scaled):
+            with torch.no_grad():
+                return model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
                 
     else:
         raise NotImplementedError(f"Model loading logic not implemented for MODEL_TYPE={MODEL_TYPE}")
@@ -189,6 +249,7 @@ def load_evaluation_data():
     return {
         'model': model,
         'predict_fn': predict_fn,
+        'poly': poly if uses_poly else None,
         'ev': ev,
         'periods': periods,
         'offset': offset,
