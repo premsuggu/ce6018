@@ -40,7 +40,10 @@ def main():
     rjb_default = 20.0
     mech_default = 0.0
     cls_default = "B"
-    mech_vals = sorted(df_clean["Mechanism Based on Rake Angle"].unique())
+    
+    # Representative mechanisms to avoid "Mechanism Explosion"
+    # 0=SS, 90=Thrust, -90=Normal
+    rep_mechs = [0.0, 90.0, -90.0]
 
     sets = [
         ([(f"R_jb={r:g} km", *generate_synthetic_predictions(mw_default, r, mech_default, cls_default)) for r in [5, 25, 50, 75]], 
@@ -52,7 +55,7 @@ def main():
         ([(f"Site {c}", *generate_synthetic_predictions(mw_default, rjb_default, mech_default, c)) for c in ["B", "C", "D", "E"]], 
          f"M_w={mw_default:.1f}, R_jb={rjb_default:.0f} km, {_mechanism_label(mech_default)}"),
         
-        ([(f"{_mechanism_label(mv)} ({mv:g})", *generate_synthetic_predictions(mw_default, rjb_default, mv, cls_default)) for mv in mech_vals], 
+        ([(f"{_mechanism_label(mv)} ({mv:g})", *generate_synthetic_predictions(mw_default, rjb_default, mv, cls_default)) for mv in rep_mechs], 
          f"M_w={mw_default:.1f}, R_jb={rjb_default:.0f} km, V_s30={CLASS_MEAN_VS30[cls_default]:.0f} m/s"),
     ]
 

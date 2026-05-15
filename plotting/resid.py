@@ -10,7 +10,7 @@ def main():
     df_test = data['df_test']
     
     # 3. Residuals (PGA & SA 1.0s)
-    sa1_idx = offset - 1 + int(np.argmin(abs(periods - 1.0)))
+    sa1_idx = offset + int(np.argmin(abs(periods - 1.0)))
     kit.resid_plot(df_test, ev["y_true_log"][:, [0, sa1_idx]], ev["y_pred_log"][:, [0, sa1_idx]], 
                    ["PGA", "SA 1.000s"], f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} Residuals", PLOTS_DIR / "residuals.png")
     

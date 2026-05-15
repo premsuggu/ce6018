@@ -23,11 +23,14 @@ def main():
     
     # Global Importance
     if isinstance(shap_values, list):
-        importance = np.mean(np.abs(shap_values), axis=(0, 2))
+        # shap_values is (num_outputs, num_samples, num_features)
+        # We want mean(|SHAP|) across outputs (axis 0) and samples (axis 1)
+        importance = np.mean(np.abs(shap_values), axis=(0, 1))
     else:
+        # shap_values is (num_samples, num_features, num_outputs) or (num_samples, num_features)
         importance = np.mean(np.abs(shap_values), axis=0)
         if importance.ndim > 1:
-            importance = np.mean(importance, axis=1)
+            importance = np.mean(importance, axis=1) # Average over outputs
 
     df_imp = pd.DataFrame({'feature': XCOLS, 'importance': importance})
     kit.plot_importance_bar(df_imp, f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} Global Feature Importance", PLOTS_DIR / "global_importance.png")
