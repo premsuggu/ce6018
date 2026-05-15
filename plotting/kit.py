@@ -222,7 +222,7 @@ def resid_plot(xte_raw, y_true_log_subset, y_pred_log_subset, labels, title, pat
         stats = _binned_residual_stats(mags, resid, n_bins=10)
         if stats is not None:
             c, m, s = stats
-            ax.errorbar(c, m, yerr=s, fmt='o', color='red', ecolor='red', capsize=3, elinewidth=1.5, markersize=5)
+            ax.errorbar(c, m, yerr=s, fmt='o', color='red', ecolor='black', capsize=3, elinewidth=1.5, markersize=5)
         ax.set_title(f"{t} Residual vs Magnitude", pad=10)
         ax.set_xlabel("Moment magnitude, Mw")
         ax.set_ylabel("Residual (log10 obs - log10 pred)")
@@ -235,7 +235,7 @@ def resid_plot(xte_raw, y_true_log_subset, y_pred_log_subset, labels, title, pat
         stats = _binned_residual_stats(dists, resid, n_bins=10)
         if stats is not None:
             c, m, s = stats
-            ax.errorbar(c, m, yerr=s, fmt='o', color='red', ecolor='red', capsize=3, elinewidth=1.5, markersize=5)
+            ax.errorbar(c, m, yerr=s, fmt='o', color='red', ecolor='black', capsize=3, elinewidth=1.5, markersize=5)
         ax.set_xscale("log")
         ax.set_title(f"{t} Residual vs Distance", pad=10)
         ax.set_xlabel("Joyner-Boore distance, R_JB (km)")
@@ -315,3 +315,39 @@ def plot_sigma_curves(periods, sigma, tau, phi, title, path):
     ax.grid(True, which='both', alpha=0.25)
     ax.legend()
     save(fig, path)
+
+def calculate_sigma_decomposition(residuals, event_ids):
+    """
+    Decomposes total sigma into inter-event (tau) and intra-event (phi) components.
+    
+    residuals: (N, num_outputs)
+    event_ids: (N,) - Array of event/earthquake IDs
+    """
+    num_outputs = residuals.shape[1]
+    tau = np.zeros(num_outputs)
+    phi = np.zeros(num_outputs)
+    sigma_total = np.zeros(num_outputs)
+    
+    unique_events = np.unique(event_ids)
+    
+    for i in range(num_outputs):
+        res = residuals[:, i]
+        
+        # Calculate event-term (delta B) as the mean residual per event
+        event_means = []
+        intra_residuals = []
+        
+        for eqid in unique_events:
+            event_mask = (event_ids == eqid)
+            event_res = res[event_mask]
+            
+            mu_eq = np.mean(event_res)
+            event_means.append(mu_eq)
+            # Intra-event residual (delta W)
+            intra_residuals.extend(event_res - mu_eq)
+            
+        tau[i] = np.std(event_means, ddof=1)
+        phi[i] = np.std(intra_residuals, ddof=1)
+        sigma_total[i] = np.sqrt(tau[i]**2 + phi[i]**2)
+        
+    return sigma_total, tau, phi
