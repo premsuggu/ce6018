@@ -265,8 +265,13 @@ def plot_focused_attenuation(df_raw, sa_plot_specs, dataset_label, path):
     axes = axes.ravel()
     mw_vals = df_raw['Earthquake Magnitude'].values
     rjb_vals = df_raw['Joyner-Boore Dist. (km)'].values
-    
-    rjb_grid = np.logspace(0.5, 2.5, 100)
+
+    rjb_valid = rjb_vals[np.isfinite(rjb_vals) & (rjb_vals > 0)]
+    if rjb_valid.size == 0:
+        rjb_min, rjb_max = 1.0, 300.0
+    else:
+        rjb_min, rjb_max = float(np.min(rjb_valid)), float(np.max(rjb_valid))
+    rjb_grid = np.logspace(np.log10(rjb_min), np.log10(rjb_max), 100)
     for i, (ax, spec) in enumerate(zip(axes, sa_plot_specs)):
         y_im = df_raw[spec['plot_col']].values
         ax.scatter(rjb_vals, y_im, c=mw_vals, cmap='viridis', s=10, alpha=0.5)
@@ -277,6 +282,8 @@ def plot_focused_attenuation(df_raw, sa_plot_specs, dataset_label, path):
                 ax.plot(rjb_grid, y_line, label=f'Fit Mw={mw_line}', linewidth=2)
         ax.set_xscale('log')
         ax.set_yscale('log')
+        ax.set_xlim(rjb_min, rjb_max)
+        ax.margins(x=0)
         ax.set_title(spec['title'])
         ax.set_xlabel('Joyner-Boore distance, R_JB (km)')
         ax.set_ylabel(spec['ylabel'])
