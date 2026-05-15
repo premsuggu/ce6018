@@ -125,19 +125,26 @@ def eda_panel(df_eda, name, path):
     save(fig, path)
 
 def mr_scatter(df_eda, name, path):
-    fig, ax = plt.subplots(figsize=(8, 6), constrained_layout=True)
-    pal = {"Strike slip": "#0072B2", "Normal": "#D55E00", "Thrust": "#009E73"}
+    fig, ax = plt.subplots(figsize=(10, 6.5), constrained_layout=True)
+    pal = {
+        "Strike Slip": "#2ca02c",
+        "Normal": "#d62728",
+        "Reverse": "#ff7f0e",
+        "Normal-Oblique": "#1f77b4",
+        "Reverse-Oblique": "#ffbb78",
+    }
     for g, sub in df_eda.groupby("Mechanism_Class"):
         if g not in pal: continue
-        ax.scatter(sub["Rjb_for_EDA"], sub["Magnitude_for_EDA"], s=20, alpha=0.65, label=g, color=pal[g], edgecolors="none")
+        ax.scatter(sub["Rjb_for_EDA"], sub["Magnitude_for_EDA"], s=25, alpha=0.7,
+                  label=g, color=pal[g], edgecolors="none")
     ax.set_xscale("log")
     ax.set_xlim(*lims(df_eda["Rjb_for_EDA"], positive=True))
     ax.set_ylim(*lims(df_eda["Magnitude_for_EDA"], q=(0, 1)))
-    ax.set_xlabel("Joyner-Boore distance, R_JB (km)")
-    ax.set_ylabel("Moment magnitude, M_w")
-    ax.set_title(f"{name}: M-R scatter by Mechanism", pad=10)
+    ax.set_xlabel("Joyner-Boore distance, R_JB (km)", fontsize=11)
+    ax.set_ylabel("Moment magnitude, M_w", fontsize=11)
+    ax.set_title(f"{name}: M-R Scatter by Fault Mechanism", pad=12, fontsize=13, fontweight="bold")
     ax.grid(True, which="both", alpha=0.22)
-    ax.legend(loc="best", frameon=True, framealpha=0.9, facecolor="white")
+    ax.legend(loc="best", frameon=True, framealpha=0.95, facecolor="white", fontsize=10)
     save(fig, path)
 
 def r2_bars(r2, title, path):

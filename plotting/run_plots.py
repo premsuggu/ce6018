@@ -4,6 +4,7 @@ import resid
 import att
 import explain
 import sigma
+import tables
 
 def main():
     print("=========================================")
@@ -27,6 +28,9 @@ def main():
     
     print("\n--- 6. Sigma Plots ---")
     sigma.main()
+    
+    print("\n--- 7. Summary Tables ---")
+    tables.main()
     
     print("\n=========================================")
     print("All plots generated successfully in plots/")

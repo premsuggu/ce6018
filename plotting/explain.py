@@ -47,6 +47,21 @@ def main():
     plt.tight_layout()
     kit.save(fig, PLOTS_DIR / "shap_summary_pga.png")
     
+    # SHAP Plot for PGV (index 1) if available
+    has_pgv = 'log10_pgv' in data['output_cols']
+    if has_pgv:
+        print(f"Generating SHAP plot for PGV...")
+        if isinstance(shap_values, list):
+            sv_pgv = shap_values[1]  # Second output is PGV
+        else:
+            sv_pgv = shap_values[:, :, 1] if shap_values.ndim == 3 else shap_values
+        
+        fig = plt.figure(figsize=(8, 5))
+        shap.summary_plot(sv_pgv, X_te_scaled[:eval_n], feature_names=data['input_cols'], show=False)
+        plt.title(f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} SHAP Summary: PGV")
+        plt.tight_layout()
+        kit.save(fig, PLOTS_DIR / "shap_summary_pgv.png")
+    
     print("SHAP and Importance plots saved successfully.")
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ BNN_MAX_EPOCHS = 200
 BNN_PATIENCE = 30
 
 # --- Workflow Flags ---
-FORCE_RETRAIN = True
+FORCE_RETRAIN = False
 CONTINUE_TRAINING = True
 
 # -----------------------------

@@ -43,13 +43,23 @@ def eval_scaled(y_true_s, y_pred_s, sy, label):
 def _mechanism_label(mech):
     try:
         m = float(mech)
-        if -135.0 <= m <= -45.0: return 'Normal'
-        if 45.0 <= m <= 135.0: return 'Thrust'
         if m == 1: return 'Normal'
-        if m == 2: return 'Thrust'
+        if m == 2: return 'Reverse'
+        if -180.0 <= m < -135.0 or 135.0 < m <= 180.0:
+            return 'Strike Slip'
+        if -135.0 <= m < -90.0:
+            return 'Normal-Oblique'
+        if -90.0 <= m <= -45.0:
+            return 'Normal'
+        if -45.0 < m < 45.0:
+            return 'Strike Slip'
+        if 45.0 <= m < 90.0:
+            return 'Reverse'
+        if 90.0 < m <= 135.0:
+            return 'Reverse-Oblique'
     except:
         pass
-    return 'Strike slip'
+    return 'Strike Slip'
 
 def _eda_frame(df, is_source=False):
     out = df.copy()
