@@ -209,8 +209,8 @@ def _binned_residual_stats(x_feature, residual, n_bins=10):
 
 def resid_plot(xte_raw, y_true_log_subset, y_pred_log_subset, labels, title, path):
     fig, axes = plt.subplots(2, 2, figsize=(14, 10), constrained_layout=True)
-    mags = xte_raw["Earthquake Magnitude"].values
-    dists = xte_raw["Joyner-Boore Dist. (km)"].values
+    mags = xte_raw.get("mag", xte_raw.get("Earthquake Magnitude")).values
+    dists = xte_raw.get("dist", xte_raw.get("Joyner-Boore Dist. (km)")).values
     
     for i, t in enumerate(labels):
         resid = y_true_log_subset[:, i] - y_pred_log_subset[:, i]
@@ -263,8 +263,8 @@ def _predict_attenuation_curve(coef, mw, rjb_grid):
 def plot_focused_attenuation(df_raw, sa_plot_specs, dataset_label, path):
     fig, axes = plt.subplots(2, 2, figsize=(14, 10), constrained_layout=True)
     axes = axes.ravel()
-    mw_vals = df_raw['Earthquake Magnitude'].values
-    rjb_vals = df_raw['Joyner-Boore Dist. (km)'].values
+    mw_vals = df_raw.get('Magnitude', df_raw.get('mag', df_raw.get('Earthquake Magnitude'))).values
+    rjb_vals = df_raw.get('Joyner-Boore Dist. (km)', df_raw.get('dist')).values
 
     rjb_valid = rjb_vals[np.isfinite(rjb_vals) & (rjb_vals > 0)]
     if rjb_valid.size == 0:

@@ -30,7 +30,7 @@ TABNET_DEVICE_NAME = 'cuda' if torch.cuda.is_available() else 'cpu'
 
 def build_tabnet_regressor(cfg, input_dim, output_dim, verbose=5):
     """Initializes a TabNetRegressor with the given configuration."""
-    return TabNetRegressor(
+    model = TabNetRegressor(
         n_d=cfg.get('n_d', 32),
         n_a=cfg.get('n_d', 32),
         n_steps=cfg.get('n_steps', 3),
@@ -43,6 +43,13 @@ def build_tabnet_regressor(cfg, input_dim, output_dim, verbose=5):
         input_dim=input_dim,
         output_dim=output_dim,
     )
+    model._set_network() 
+    model.preds_mapper = {} # Required for save_model
+    model.updated_params = model.get_params() # Required for save_model
+    return model
+
+    model._set_network() # Ensure self.network is created
+    return model
 
 def _find_output_layer_keys(state_dict, full_output_dim):
     """Detects the final linear projection layer keys in the TabNet state_dict."""

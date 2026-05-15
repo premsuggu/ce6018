@@ -2,7 +2,7 @@ import shap
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
-from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR, XCOLS
+from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
 import kit
 import warnings
 
@@ -32,7 +32,7 @@ def main():
         if importance.ndim > 1:
             importance = np.mean(importance, axis=1) # Average over outputs
 
-    df_imp = pd.DataFrame({'feature': XCOLS, 'importance': importance})
+    df_imp = pd.DataFrame({'feature': data['input_cols'], 'importance': importance})
     kit.plot_importance_bar(df_imp, f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} Global Feature Importance", PLOTS_DIR / "global_importance.png")
     
     # Summary Plot for PGA (index 0)
@@ -42,7 +42,7 @@ def main():
         sv = shap_values[:, :, 0] if shap_values.ndim == 3 else shap_values
 
     fig = plt.figure(figsize=(8, 5))
-    shap.summary_plot(sv, X_te_scaled[:eval_n], feature_names=XCOLS, show=False)
+    shap.summary_plot(sv, X_te_scaled[:eval_n], feature_names=data['input_cols'], show=False)
     plt.title(f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} SHAP Summary: PGA")
     plt.tight_layout()
     kit.save(fig, PLOTS_DIR / "shap_summary_pga.png")

@@ -1,5 +1,5 @@
 import numpy as np
-from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR, XCOLS, NEHRP_TO_INT, CLASS_MEAN_VS30, _mechanism_label
+from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR, CLASS_MEAN_VS30, _mechanism_label, build_input_vector
 import kit
 import pandas as pd
 
@@ -21,15 +21,7 @@ def main():
     
     # 4. Parametric Spectra
     def generate_synthetic_predictions(mw, rjb, mech, cls):
-        x = pd.DataFrame([{
-            "Earthquake Magnitude": mw,
-            "Joyner-Boore Dist. (km)": rjb,
-            "Mechanism Based on Rake Angle": mech,
-            "NEHRP_Class_Encoded": NEHRP_TO_INT[cls],
-            "log10_Vs30_proxy": np.log10(CLASS_MEAN_VS30[cls]),
-            "log10_Rjb": np.log10(rjb),
-        }])[XCOLS].values.astype(np.float32)
-        
+        x = build_input_vector(data['input_cols'], mag=mw, dist=rjb, mech=mech, cls=cls)
         x_scaled = scaler_X.transform(x)
         y_s = predict_fn(x_scaled)
         y_log = scaler_y.inverse_transform(y_s)[0]
