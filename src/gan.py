@@ -24,9 +24,9 @@ GAN_CONFIG = {
     'lr_d': 0.0001,
     'batch_size': 128,
     'dropout': 0.3,
-    'smoothness_lambda': 0.01, # Keep spectra physically plausible
+    'smoothness_lambda': 0.01,
 }
-GAN_MAX_EPOCHS = 1
+GAN_MAX_EPOCHS = 200
 GAN_PATIENCE = 50
 
 # --- Workflow Flags ---

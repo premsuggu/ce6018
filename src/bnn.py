@@ -26,7 +26,7 @@ BNN_CONFIG = {
 	'smoothness_lambda': 0.02,
 	'mc_samples': 50,
 }
-BNN_MAX_EPOCHS = 1
+BNN_MAX_EPOCHS = 200
 BNN_PATIENCE = 30
 
 # --- Workflow Flags ---

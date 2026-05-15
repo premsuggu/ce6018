@@ -3,7 +3,7 @@ from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
 import kit
 
 def _nearest_period_col(period_cols, target):
-    def pfloat(c): return float(c[1:-1])
+    def pfloat(c): return float(c.split('_')[1])
     diffs = [(c, abs(pfloat(c) - target)) for c in period_cols]
     best_c = min(diffs, key=lambda x: x[1])[0]
     return best_c, pfloat(best_c)
@@ -13,7 +13,7 @@ def main():
     df_clean = data['df_clean']
     
     FOCUSED_TARGET_PERIODS = [0.2, 1.0, 3.0]
-    period_cols = [c for c in df_clean.columns if c.startswith('T') and c.endswith('S')]
+    period_cols = [c for c in df_clean.columns if c.startswith('sa_')]
     
     chosen = []
     for tp in FOCUSED_TARGET_PERIODS:
@@ -21,9 +21,9 @@ def main():
         chosen.append((tp, col, used_p))
 
     out = pd.DataFrame({
-        'Earthquake Magnitude': pd.to_numeric(df_clean['Earthquake Magnitude'], errors='coerce'),
-        'Joyner-Boore Dist. (km)': pd.to_numeric(df_clean['Joyner-Boore Dist. (km)'], errors='coerce'),
-        'PGA (g)': pd.to_numeric(df_clean['PGA (g)'], errors='coerce'),
+        'Magnitude': pd.to_numeric(df_clean['mag'], errors='coerce'),
+        'Joyner-Boore Dist. (km)': pd.to_numeric(df_clean['dist'], errors='coerce'),
+        'PGA (g)': pd.to_numeric(df_clean['pga'], errors='coerce'),
     })
 
     sa_plot_specs = []

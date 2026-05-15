@@ -28,11 +28,11 @@ CGAN_CONFIG = {
     'lambda_mse': 100.0,
     'smoothness_lambda': 0.03,
 }
-CGAN_MAX_EPOCHS = 1
+CGAN_MAX_EPOCHS = 200
 CGAN_PATIENCE = 40
 
 # --- Workflow Flags ---
-FORCE_RETRAIN = True
+FORCE_RETRAIN = False
 CONTINUE_TRAINING = True
 
 # -----------------------------

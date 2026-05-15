@@ -149,6 +149,7 @@ class UnifiedDataLoader:
         return {
             'X_train': X_tr, 'X_val': X_val, 'X_test': X_te,
             'y_train': y_tr, 'y_val': y_val, 'y_test': y_te,
+            'idx_train': idx_tr, 'idx_val': idx_val, 'idx_test': idx_te,
             'input_dim': len(self.train_in), 'output_dim': len(self.train_out),
             'input_cols': self.train_in, 'output_cols': self.train_out, 'periods': self.periods
         }

@@ -23,7 +23,7 @@ CONFIG = {
     'weight_decay': 1e-5,
     'variance_retained': 0.9999
 }
-MAX_EPOCHS = 1
+MAX_EPOCHS = 200
 PATIENCE = 50
 
 # --- Workflow Flags ---

@@ -27,7 +27,7 @@ CAE_CONFIG = {
     'weight_decay': 1e-4,
     'smoothness_lambda': 0.03,
 }
-CAE_MAX_EPOCHS = 1
+CAE_MAX_EPOCHS = 200
 CAE_PATIENCE = 50
 
 # --- Workflow Flags ---

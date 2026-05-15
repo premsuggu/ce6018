@@ -28,7 +28,7 @@ VAE_CONFIG = {
     'smoothness_lambda': 0.05,
     'kld_weight': 1e-5,
 }
-VAE_MAX_EPOCHS = 1
+VAE_MAX_EPOCHS = 200
 VAE_PATIENCE = 50
 
 # --- Workflow Flags ---
