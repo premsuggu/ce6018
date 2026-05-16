@@ -19,7 +19,7 @@ DATASET_NAME = 'nga'
 CONFIG = {
     'hidden_dims': [1024, 768, 512, 256],
     'dropout': 0.1,
-    'lr': 0.001,
+    'lr': 0.0005,
     'batch_size': 128,
     'weight_decay': 1e-5,
     'variance_retained': 0.9999
@@ -28,7 +28,7 @@ MAX_EPOCHS = 200
 PATIENCE = 50
 
 # --- Workflow Flags ---
-FORCE_RETRAIN = True
+FORCE_RETRAIN = False
 CONTINUE_TRAINING = True
 
 # -----------------------------

@@ -18,21 +18,22 @@ from utils import (
 MODEL_SAVE_DIR = 'results/models/cae'
 DATASET_NAME = 'nga'
 CAE_CONFIG = {
-    'enc_hidden_dims': [1024, 768, 512],
-    'dec_hidden_dims': [512, 768, 1024],
-    'latent_dim': 128,
-    'dropout': 0.2,
-    'lr': 0.001,
+    'enc_hidden_dims': [1024, 512, 256],
+    'dec_hidden_dims': [256, 512, 1024],
+    'latent_dim': 64,
+    'dropout': 0.1,
+    'lr': 0.0005,
     'batch_size': 128,
-    'weight_decay': 1e-4,
-    'smoothness_lambda': 0.03,
+    'weight_decay': 1e-5,
+    'smoothness_lambda': 0.1, # Increased for physical consistency
 }
-CAE_MAX_EPOCHS = 100
-CAE_PATIENCE = 50
+CAE_MAX_EPOCHS = 200
+CAE_PATIENCE = 30
 
 # --- Workflow Flags ---
 FORCE_RETRAIN = False
 CONTINUE_TRAINING = True
+
 
 # -----------------------------
 # Model Architecture

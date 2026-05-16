@@ -20,13 +20,13 @@ DATASET_NAME = 'nga'
 CGAN_CONFIG = {
     'g_hidden_dims': [1024, 768, 512, 256],
     'd_hidden_dims': [512, 256, 128],
-    'dropout': 0.05,
-    'lr_g': 0.0005,
-    'lr_d': 0.0005,
+    'dropout': 0.1,
+    'lr_g': 0.0002,
+    'lr_d': 0.0001,
     'batch_size': 128,
-    'weight_decay': 1e-4,
+    'weight_decay': 1e-5,
     'lambda_mse': 100.0,
-    'smoothness_lambda': 0.03,
+    'smoothness_lambda': 0.1, # Increased for physical consistency
 }
 CGAN_MAX_EPOCHS = 200
 CGAN_PATIENCE = 40

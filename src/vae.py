@@ -21,18 +21,18 @@ VAE_CONFIG = {
     'enc_hidden_dims': [1024, 512, 256],
     'dec_hidden_dims': [256, 512, 1024],
     'latent_dim': 64,
-    'dropout': 0.05,
-    'lr': 0.001,
+    'dropout': 0.1,
+    'lr': 0.0005,
     'batch_size': 128,
-    'weight_decay': 1e-4,
-    'smoothness_lambda': 0.05,
-    'kld_weight': 1e-5,
+    'weight_decay': 1e-5,
+    'smoothness_lambda': 0.1, # Increased for physical spectra
+    'kld_weight': 1e-4, # Balanced for reconstruction vs latent regularity
 }
 VAE_MAX_EPOCHS = 200
-VAE_PATIENCE = 50
+VAE_PATIENCE = 30
 
 # --- Workflow Flags ---
-FORCE_RETRAIN = True
+FORCE_RETRAIN = False
 
 # -----------------------------
 # Model Architecture
