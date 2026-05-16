@@ -21,17 +21,17 @@ CAE_CONFIG = {
     'enc_hidden_dims': [1024, 768, 512],
     'dec_hidden_dims': [512, 768, 1024],
     'latent_dim': 128,
-    'dropout': 0.05,
+    'dropout': 0.2,
     'lr': 0.001,
     'batch_size': 128,
     'weight_decay': 1e-4,
     'smoothness_lambda': 0.03,
 }
-CAE_MAX_EPOCHS = 200
+CAE_MAX_EPOCHS = 100
 CAE_PATIENCE = 50
 
 # --- Workflow Flags ---
-FORCE_RETRAIN = True
+FORCE_RETRAIN = False
 CONTINUE_TRAINING = True
 
 # -----------------------------

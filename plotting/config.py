@@ -14,9 +14,9 @@ from utils import DEVICE
 # ==========================================
 # 1. CONFIGURATION
 # ==========================================
-ACTIVE_MODEL_PATH = "results\\models\\ann\\ann_model_nga.pt"
-MODEL_TYPE = 'ann'  # 'tabnet', 'ann', 'lstm', 'cgan', 'vae', 'cvae', 'bnn', 'gan'
-DATASET_TYPE = 'nga'   # 'nga' (Source), 'him' (Transfer), or 'esm'
+ACTIVE_MODEL_PATH = "results\models\\cae\\cae_model_nga.pt"
+MODEL_TYPE = 'cvae'  
+DATASET_TYPE = 'nga'   
 
 PLOTS_DIR = Path('plots')
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -28,14 +28,20 @@ def eval_scaled(y_true_s, y_pred_s, sy, label):
     yp = sy.inverse_transform(y_pred_s)
     yt_org = 10 ** yt
     yp_org = 10 ** yp
+    
+    # Calculate R2 using the standard formula: 1 - SS_res / SS_tot
+    # This accurately reflects bias and scale errors and will not be inflated.
+    r2_per_out = [float(r2_score(yt[:, i], yp[:, i])) for i in range(yt.shape[1])]
+    avg_r2 = float(np.mean(r2_per_out))
+
     return {
         'label': label,
-        'r2': float(r2_score(yt, yp)),
+        'r2': avg_r2,
         'mae': float(mean_absolute_error(yt, yp)),
         'mse': float(mean_squared_error(yt, yp)),
         'rmse': float(np.sqrt(mean_squared_error(yt, yp))),
         'mape': float(np.mean(np.abs((yt_org - yp_org) / (yt_org + 1e-12))) * 100),
-        'r2_per_output': [float(r2_score(yt[:, i], yp[:, i])) for i in range(yt.shape[1])],
+        'r2_per_output': r2_per_out,
         'y_true_log': yt,
         'y_pred_log': yp,
     }
@@ -130,15 +136,15 @@ def load_evaluation_data():
     input_dim = splits['input_dim']
     output_dim = splits['output_dim']
     
-    # Models that use polynomial features (degree=3)
+    # Pre-configure polynomial transformer if needed
     uses_poly = MODEL_TYPE in ['cgan', 'vae', 'cvae', 'pca_ann']
     if uses_poly:
-        poly = PolynomialFeatures(degree=3, include_bias=False)
-        X_tr_scaled = poly.fit_transform(X_tr_scaled)
-        X_te_scaled = poly.transform(X_te_scaled)
-        input_dim_actual = X_tr_scaled.shape[1]
+        poly_transformer = PolynomialFeatures(degree=3, include_bias=False)
+        # We need to fit it to get the correct output dimension
+        poly_transformer.fit(X_tr_scaled) 
+        input_dim_actual = poly_transformer.n_output_features_
     else:
-        poly = None
+        poly_transformer = None
         input_dim_actual = input_dim
     
     if MODEL_TYPE == 'tabnet':
@@ -211,6 +217,9 @@ def load_evaluation_data():
 
         def predict_fn(x_scaled):
             with torch.no_grad():
+                # Apply polynomial expansion internally so SHAP only sees 6 inputs
+                if poly_transformer:
+                    x_scaled = poly_transformer.transform(x_scaled)
                 return model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
 
     elif MODEL_TYPE == 'vae':
@@ -223,6 +232,8 @@ def load_evaluation_data():
 
         def predict_fn(x_scaled):
             with torch.no_grad():
+                if poly_transformer:
+                    x_scaled = poly_transformer.transform(x_scaled)
                 x_t = torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)
                 return model(x_t)[0].cpu().numpy()
 
@@ -236,19 +247,36 @@ def load_evaluation_data():
 
         def predict_fn(x_scaled):
             with torch.no_grad():
+                if poly_transformer:
+                    x_scaled = poly_transformer.transform(x_scaled)
                 return model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
 
     elif MODEL_TYPE == 'pca_ann':
+        import joblib
         sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
         from pca import PCARegressor, CONFIG as PCA_CONFIG
-        model = PCARegressor(input_dim_actual, output_dim, PCA_CONFIG['hidden_dims'], PCA_CONFIG['dropout']).to(DEVICE)
+        
+        # Load PCA metadata
+        pca_meta_path = Path(ACTIVE_MODEL_PATH).parent / f'pca_metadata_{DATASET_TYPE}.joblib'
+        if not pca_meta_path.exists():
+            raise FileNotFoundError(f"PCA metadata not found at {pca_meta_path}. Run src/pca.py first.")
+        
+        meta = joblib.load(pca_meta_path)
+        pca_obj = meta['pca']
+        scaler_y_train = meta['scaler_y'] 
+        n_comp = meta['n_components']
+        
+        model = PCARegressor(input_dim_actual, n_comp, PCA_CONFIG['hidden_dims'], PCA_CONFIG['dropout']).to(DEVICE)
         checkpoint = torch.load(ACTIVE_MODEL_PATH, map_location=DEVICE, weights_only=False)
         model.load_state_dict(checkpoint['model_state_dict'])
         model.eval()
 
         def predict_fn(x_scaled):
             with torch.no_grad():
-                return model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
+                if poly_transformer:
+                    x_scaled = poly_transformer.transform(x_scaled)
+                pred_pca = model(torch.tensor(x_scaled, dtype=torch.float32, device=DEVICE)).cpu().numpy()
+                return pca_obj.inverse_transform(pred_pca)
                 
     else:
         raise NotImplementedError(f"Model loading logic not implemented for MODEL_TYPE={MODEL_TYPE}")
@@ -259,7 +287,7 @@ def load_evaluation_data():
     return {
         'model': model,
         'predict_fn': predict_fn,
-        'poly': poly if uses_poly else None,
+        'poly': None, # We set poly to None here so explain.py doesn't expand feature names manually
         'ev': ev,
         'periods': periods,
         'offset': offset,
@@ -268,8 +296,8 @@ def load_evaluation_data():
         'df_test': df_test,
         'scaler_X': scaler_X,
         'scaler_y': scaler_y,
-        'X_tr_scaled': X_tr_scaled,
-        'X_te_scaled': X_te_scaled,
+        'X_tr_scaled': X_tr_scaled, # These are now strictly 6 features
+        'X_te_scaled': X_te_scaled, # These are now strictly 6 features
         'y_te_scaled': y_te_scaled,
         'output_cols': splits['output_cols'],
         'input_cols': splits['input_cols']
@@ -283,13 +311,12 @@ def build_input_vector(input_cols, mag=6.5, dist=20.0, mech=0.0, vs30=None, cls=
         'mag': mag,
         'dist': dist,
         'log10_dist': np.log10(dist) if dist > 0 else 0,
-        'vs30': vs30,
         'log10_vs30': np.log10(vs30) if vs30 > 0 else 0,
-        'mech': mech,
-        'depth': depth,
-        'log10_depth': np.log10(depth) if depth > 0 else 0
+        'vs30': vs30,
+        'mech': mech
     }
     
+    # Strictly follow the input_cols order provided by the loader
     arr = []
     for c in input_cols:
         if c in val_map:

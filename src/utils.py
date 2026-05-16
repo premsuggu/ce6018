@@ -48,9 +48,13 @@ def evaluate_predictions(y_true_scaled, y_pred_scaled, cur_scaler, label):
     mae = mean_absolute_error(y_true_log, y_pred_log)
     mse = mean_squared_error(y_true_log, y_pred_log)
     rmse = float(np.sqrt(mse))
-    r2 = r2_score(y_true_log, y_pred_log)
+    
+    # Use standard Coefficient of Determination (R2) without clipping.
+    # This correctly penalizes bias and scaling errors.
+    r2_per_out = [float(r2_score(y_true_log[:, i], y_pred_log[:, i])) for i in range(y_true_log.shape[1])]
+    r2 = np.mean(r2_per_out)
+    
     mape = float(np.mean(np.abs((y_true_org - y_pred_org) / (y_true_org + 1e-12))) * 100)
-    r2_per_out = [r2_score(y_true_log[:, i], y_pred_log[:, i]) for i in range(y_true_log.shape[1])]
 
     print(f"\n[{label}]")
     print(f"R2: {r2:.4f} | MAE: {mae:.4f} | RMSE: {rmse:.4f} | MAPE: {mape:.2f}%")

@@ -25,12 +25,12 @@ ANN_CONFIG = {
     'weight_decay': 1e-5,
     'smoothness_lambda': 0.02,
 }
-ANN_MAX_EPOCHS = 200
+ANN_MAX_EPOCHS = 1
 ANN_PATIENCE = 30
 
 # --- Workflow Flags ---
 FORCE_RETRAIN = False
-CONTINUE_TRAINING = True
+CONTINUE_TRAINING = False
 
 
 # -----------------------------

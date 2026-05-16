@@ -13,6 +13,13 @@ def main():
     predict_fn = data['predict_fn']
     X_tr_scaled = data['X_tr_scaled']
     X_te_scaled = data['X_te_scaled']
+    poly = data.get('poly')
+    
+    # Update feature names if polynomial features were used
+    if poly:
+        feature_names = poly.get_feature_names_out(data['input_cols'])
+    else:
+        feature_names = data['input_cols']
     
     bg_n = min(100, len(X_tr_scaled))
     eval_n = min(200, len(X_te_scaled))
@@ -32,7 +39,7 @@ def main():
         if importance.ndim > 1:
             importance = np.mean(importance, axis=1) # Average over outputs
 
-    df_imp = pd.DataFrame({'feature': data['input_cols'], 'importance': importance})
+    df_imp = pd.DataFrame({'feature': feature_names, 'importance': importance})
     kit.plot_importance_bar(df_imp, f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} Global Feature Importance", PLOTS_DIR / "global_importance.png")
     
     # Summary Plot for PGA (index 0)
@@ -42,7 +49,7 @@ def main():
         sv = shap_values[:, :, 0] if shap_values.ndim == 3 else shap_values
 
     fig = plt.figure(figsize=(8, 5))
-    shap.summary_plot(sv, X_te_scaled[:eval_n], feature_names=data['input_cols'], show=False)
+    shap.summary_plot(sv, X_te_scaled[:eval_n], feature_names=feature_names, show=False)
     plt.title(f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} SHAP Summary: PGA")
     plt.tight_layout()
     kit.save(fig, PLOTS_DIR / "shap_summary_pga.png")
@@ -57,7 +64,7 @@ def main():
             sv_pgv = shap_values[:, :, 1] if shap_values.ndim == 3 else shap_values
         
         fig = plt.figure(figsize=(8, 5))
-        shap.summary_plot(sv_pgv, X_te_scaled[:eval_n], feature_names=data['input_cols'], show=False)
+        shap.summary_plot(sv_pgv, X_te_scaled[:eval_n], feature_names=feature_names, show=False)
         plt.title(f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} SHAP Summary: PGV")
         plt.tight_layout()
         kit.save(fig, PLOTS_DIR / "shap_summary_pgv.png")

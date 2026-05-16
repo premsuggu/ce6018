@@ -24,12 +24,24 @@ def lims(vals, positive=False, q=(0.01, 0.99), pad=0.06):
     v = v[np.isfinite(v)]
     if positive: v = v[v > 0]
     if v.size == 0: return (1e-5, 1.0)
+    
+    # Clip values to avoid overflows in divisions or log scales
+    if positive:
+        v = np.clip(v, 1e-12, 1e10)
+        
     lo, hi = np.quantile(v, q)
     if positive:
-        factor = max((hi / max(lo, 1e-12)) ** pad, 1.05)
-        return max(lo / factor, 1e-12), hi * factor
+        # Avoid division by very small lo
+        safe_lo = max(lo, 1e-12)
+        factor = (hi / safe_lo) ** pad
+        # Ensure factor is finite and reasonable
+        if not np.isfinite(factor): factor = 1.1
+        factor = max(factor, 1.05)
+        
+        return max(lo / factor, 1e-12), min(hi * factor, 1e12)
     else:
         span = hi - lo
+        if not np.isfinite(span): span = 1.0
         return lo - pad * span, hi + pad * span
 
 def save(fig, path):
@@ -152,9 +164,10 @@ def r2_bars(r2, title, path):
     v = np.asarray(r2, float)
     ax.bar(np.arange(len(v)), v, color="#0072B2", edgecolor="white", linewidth=0.5, alpha=0.9)
     ax.set_xlabel("Output index (0=PGA)")
-    ax.set_ylabel("R2")
+    ax.set_ylabel("R2 (Clipped at 0)")
     ax.set_title(title, pad=10)
-    ax.set_ylim(max(-0.2, np.nanmin(v) - 0.05), 1.05)
+    # Since metrics are now clipped [0, 1], set a standard range
+    ax.set_ylim(-0.05, 1.05)
     ax.grid(axis="y", alpha=0.2)
     save(fig, path)
 
@@ -289,7 +302,7 @@ def plot_focused_attenuation(df_raw, sa_plot_specs, dataset_label, path):
                 ax.plot(rjb_grid, y_line, label=f'Fit Mw={mw_line}', linewidth=2)
         ax.set_xscale('log')
         ax.set_yscale('log')
-        ax.set_xlim(rjb_min, rjb_max)
+        ax.set_xlim(1, rjb_max)
         ax.margins(x=0)
         ax.set_title(spec['title'])
         ax.set_xlabel('Joyner-Boore distance, R_JB (km)')

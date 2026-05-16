@@ -11,8 +11,8 @@ def main():
     print("Running Universal Plotting Suite (All)")
     print("=========================================")
     
-    print("\n--- 1. EDA Plots ---")
-    eda.main()
+    # print("\n--- 1. EDA Plots ---")
+    # eda.main()
     
     print("\n--- 2. Evaluation & Spectra Plots ---")
     spectra.main()

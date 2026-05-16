@@ -3,6 +3,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
+import joblib
 from torch.utils.data import TensorDataset, DataLoader
 from sklearn.preprocessing import StandardScaler, PolynomialFeatures
 from sklearn.decomposition import PCA
@@ -28,6 +29,7 @@ PATIENCE = 50
 
 # --- Workflow Flags ---
 FORCE_RETRAIN = True
+CONTINUE_TRAINING = True
 
 # -----------------------------
 # Model Architecture
@@ -87,6 +89,10 @@ def main():
     n_components = pca.n_components_
     print(f"PCA retained {n_components} components explaining {np.sum(pca.explained_variance_ratio_)*100:.2f}% variance.")
 
+    # Save PCA and scalers for plotting suite
+    pca_meta_path = os.path.join(MODEL_SAVE_DIR, f'pca_metadata_{DATASET_NAME}.joblib')
+    joblib.dump({'pca': pca, 'scaler_X': scaler_X, 'scaler_y': scaler_y, 'poly': poly, 'n_components': n_components}, pca_meta_path)
+
     model_path = os.path.join(MODEL_SAVE_DIR, f'pca_ann_model_{DATASET_NAME}.pt')
     model = PCARegressor(X_tr_s.shape[1], n_components, CONFIG['hidden_dims'], CONFIG['dropout']).to(DEVICE)
     
@@ -96,6 +102,7 @@ def main():
 
     should_train = True
     if os.path.exists(model_path) and not FORCE_RETRAIN:
+        print(f"Loading existing PCA-ANN model: {model_path}")
         checkpoint = torch.load(model_path, map_location=DEVICE, weights_only=False)
         model.load_state_dict(checkpoint['model_state_dict'])
         should_train = False

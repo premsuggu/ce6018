@@ -123,7 +123,12 @@ class UnifiedDataLoader:
 
         # 4. Identify I/O Columns
         self.input_cols = [c for c in ['mag', 'dist', 'vs30', 'mech', 'depth'] if c in df.columns]
-        sa_cols = sorted([c for c in df.columns if c.startswith('sa_')], key=lambda x: float(x.split('_')[1]))
+        
+        # Filter SA columns to only include periods <= 4.0s
+        all_sa_cols = [c for c in df.columns if c.startswith('sa_')]
+        sa_cols = sorted([c for c in all_sa_cols if float(c.split('_')[1]) <= 4.0], 
+                        key=lambda x: float(x.split('_')[1]))
+        
         self.output_cols = [c for c in ['pga', 'pgv'] if c in df.columns] + sa_cols
         self.periods = [float(c.split('_')[1]) for c in sa_cols]
 
@@ -132,7 +137,13 @@ class UnifiedDataLoader:
         for col in log_targets:
             if col in df.columns: df[f'log10_{col}'] = np.log10(df[col])
         
-        self.train_in = [f'log10_{c}' if c in ['dist', 'vs30'] else c for c in self.input_cols]
+        # Fixed 6-feature input set: Magnitude, Rjb, Log(Rjb), Log(Vs30), vs30, Fault type
+        self.train_in = ['mag', 'dist', 'log10_dist', 'log10_vs30', 'vs30', 'mech']
+        # Ensure all required training columns exist
+        for col in self.train_in:
+            if col not in df.columns:
+                df[col] = 0.0 # Safety fallback
+        
         self.train_out = [f'log10_{c}' for c in self.output_cols]
         
         self.df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=self.train_in + self.train_out).reset_index(drop=True)

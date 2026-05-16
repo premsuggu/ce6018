@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 from pathlib import Path
 from scipy import stats as sp_stats
+from sklearn.metrics import r2_score
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
@@ -64,19 +65,23 @@ def compute_performance_metrics(y_true_log, y_pred_log, output_cols):
         yt = y_true_log[:, i]
         yp = y_pred_log[:, i]
         
-        # R: Correlation coefficient
-        R = float(np.corrcoef(yt, yp)[0, 1])
+        # Pearson Correlation
+        if np.std(yt) < 1e-10 or np.std(yp) < 1e-10:
+            R = 0.0
+        else:
+            r_mat = np.corrcoef(yt, yp)
+            R = float(r_mat[0, 1]) if r_mat.shape == (2, 2) else 0.0
+            if np.isnan(R): R = 0.0
         
-        # K: log-normal median bias (median of 10^residuals)
+        # K: log-normal median bias
         residuals = yt - yp
-        K = float(np.exp(np.mean(residuals * np.log(10))))  # Median bias in linear scale
+        K = float(np.exp(np.mean(residuals * np.log(10)))) 
         
-        # R': R-squared
-        ss_res = np.sum((yt - yp) ** 2)
-        ss_tot = np.sum((yt - np.mean(yt)) ** 2)
-        R_prime = float(1.0 - ss_res / ss_tot)
+        # R': R-squared (Standard Coefficient of Determination)
+        # Use r2_score from sklearn for robust implementation of the 1 - SS_res/SS_tot formula.
+        R_prime = float(r2_score(yt, yp))
         
-        # R_bar: Adjusted R-squared (simplified, assuming large n)
+        # R_bar: Adjusted R-squared
         R_bar = float(R_prime)
         
         # K_bar: Median of predictions (relative to observed median)
@@ -125,7 +130,6 @@ def main():
     print(f"Loading evaluation data for {MODEL_TYPE.upper()}...")
     data = load_evaluation_data()
     
-    y_te_scaled = data['y_te_scaled']
     y_true_log = data['ev']['y_true_log']
     y_pred_log = data['ev']['y_pred_log']
     scaler_y = data['scaler_y']
@@ -144,7 +148,7 @@ def main():
     df_performance = compute_performance_metrics(y_true_log, y_pred_log, output_cols)
     
     # Save to XLSX with multiple sheets
-    output_file = PLOTS_DIR / f"tables_{MODEL_TYPE}_{DATASET_TYPE}.xlsx"
+    output_file = PLOTS_DIR / f"tables/tables_{MODEL_TYPE}_{DATASET_TYPE}.xlsx"
     
     print(f"Writing tables to {output_file}...")
     with pd.ExcelWriter(output_file, engine='openpyxl') as writer:

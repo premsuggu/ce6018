@@ -29,11 +29,11 @@ LSTM_CONFIG = {
     'smoothness_lambda': 0.05,
     'teacher_forcing_ratio': 0.5, # Only used during training
 }
-LSTM_MAX_EPOCHS = 200
+LSTM_MAX_EPOCHS = 100
 LSTM_PATIENCE = 30
 
 # --- Workflow Flags ---
-FORCE_RETRAIN = True
+FORCE_RETRAIN = False
 CONTINUE_TRAINING = True
 
 # -----------------------------
