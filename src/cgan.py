@@ -9,52 +9,76 @@ from sklearn.preprocessing import StandardScaler, PolynomialFeatures
 from data_loader import load_dataset
 from utils import (
     DEVICE, evaluate_predictions, log_domain_mse_loss, 
-    spectral_smoothness_penalty_from_scaled
+    spectral_smoothness_penalty_from_scaled, scaled_to_log
 )
 
 # -----------------------------
 # Configuration
 # -----------------------------
 MODEL_SAVE_DIR = 'results/models/cgan'
-DATASET_NAME = 'nga'
+DATASET_NAME = 'ds03'
 CGAN_CONFIG = {
-    'g_hidden_dims': [1024, 768, 512, 256],
-    'd_hidden_dims': [512, 256, 128],
+    'g_hidden_dims': [1024, 1024, 768, 512, 256],
+    'd_hidden_dims': [512, 512, 256, 128],
+    'noise_dim': 64,
     'dropout': 0.1,
-    'lr_g': 0.0002,
+    'lr_g': 0.0001,
     'lr_d': 0.0001,
     'batch_size': 128,
     'weight_decay': 1e-5,
-    'lambda_mse': 100.0,
-    'smoothness_lambda': 0.1, # Increased for physical consistency
+    'lambda_gp': 10.0,      # WGAN-GP gradient penalty weight
+    'lambda_mse': 100.0,    # Weight for reconstruction loss
+    'smoothness_lambda': 0.2, 
+    'n_critic': 5,          # Number of discriminator updates per generator update
 }
 CGAN_MAX_EPOCHS = 200
-CGAN_PATIENCE = 40
-
-# --- Workflow Flags ---
-FORCE_RETRAIN = False
-CONTINUE_TRAINING = True
+CGAN_PATIENCE = 50
 
 # -----------------------------
 # Model Architecture
 # -----------------------------
 
+class ResidualBlock(nn.Module):
+    def __init__(self, dim, dropout):
+        super(ResidualBlock, self).__init__()
+        self.block = nn.Sequential(
+            nn.Linear(dim, dim),
+            nn.BatchNorm1d(dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(dim, dim),
+            nn.BatchNorm1d(dim)
+        )
+        self.activation = nn.GELU()
+
+    def forward(self, x):
+        return self.activation(x + self.block(x))
+
 class Generator(nn.Module):
-    def __init__(self, input_dim, output_dim, config):
+    def __init__(self, input_dim, noise_dim, output_dim, config):
         super(Generator, self).__init__()
         layers = []
-        curr_dim = input_dim
-        for h in config['g_hidden_dims']:
+        curr_dim = input_dim + noise_dim
+        
+        # Initial projection
+        layers.append(nn.Linear(curr_dim, config['g_hidden_dims'][0]))
+        layers.append(nn.BatchNorm1d(config['g_hidden_dims'][0]))
+        layers.append(nn.GELU())
+        
+        curr_dim = config['g_hidden_dims'][0]
+        for h in config['g_hidden_dims'][1:]:
             layers.append(nn.Linear(curr_dim, h))
             layers.append(nn.BatchNorm1d(h))
             layers.append(nn.GELU())
             layers.append(nn.Dropout(config['dropout']))
             curr_dim = h
+            
         layers.append(nn.Linear(curr_dim, output_dim))
         self.network = nn.Sequential(*layers)
 
-    def forward(self, x):
-        return self.network(x)
+    def forward(self, x, z):
+        xz = torch.cat([x, z], dim=1)
+        return self.network(xz)
 
 class Discriminator(nn.Module):
     def __init__(self, input_dim, output_dim, config):
@@ -63,6 +87,7 @@ class Discriminator(nn.Module):
         layers = []
         for h in config['d_hidden_dims']:
             layers.append(nn.Linear(curr_dim, h))
+            layers.append(nn.LayerNorm(h)) # LayerNorm is better for WGAN-GP
             layers.append(nn.LeakyReLU(0.2))
             layers.append(nn.Dropout(0.2))
             curr_dim = h
@@ -74,25 +99,44 @@ class Discriminator(nn.Module):
         return self.network(xy)
 
 # -----------------------------
-# Main Script
+# WGAN-GP Helper
+# -----------------------------
+
+def compute_gradient_penalty(D, real_samples, fake_samples, conditions):
+    """Calculates the gradient penalty loss for WGAN GP"""
+    alpha = torch.rand((real_samples.size(0), 1), device=DEVICE)
+    interpolates = (alpha * real_samples + ((1 - alpha) * fake_samples)).requires_grad_(True)
+    d_interpolates = D(conditions, interpolates)
+    fake = torch.ones((real_samples.size(0), 1), device=DEVICE, requires_grad=False)
+    
+    gradients = torch.autograd.grad(
+        outputs=d_interpolates,
+        inputs=interpolates,
+        grad_outputs=fake,
+        create_graph=True,
+        retain_graph=True,
+        only_inputs=True,
+    )[0]
+    gradients = gradients.view(gradients.size(0), -1)
+    gradient_penalty = ((gradients.norm(2, dim=1) - 1) ** 2).mean()
+    return gradient_penalty
+
+# -----------------------------
+# Main Training Loop
 # -----------------------------
 
 def main():
     os.makedirs(MODEL_SAVE_DIR, exist_ok=True)
-    
-    # Load standardized data bundle
     data = load_dataset(DATASET_NAME)
     
     X_tr, X_val, X_te = data['X_train'], data['X_val'], data['X_test']
     y_tr, y_val, y_te = data['y_train'], data['y_val'], data['y_test']
 
-    # Polynomial Mapping
-    poly = PolynomialFeatures(degree=3, include_bias=False)
+    poly = PolynomialFeatures(degree=2, include_bias=False)
     X_tr_poly = poly.fit_transform(X_tr)
     X_val_poly = poly.transform(X_val)
     X_te_poly = poly.transform(X_te)
 
-    # Fit scalers
     scaler_X = StandardScaler()
     scaler_y = StandardScaler()
     X_tr_s = scaler_X.fit_transform(X_tr_poly)
@@ -103,104 +147,93 @@ def main():
     y_te_s = scaler_y.transform(y_te)
 
     model_path = os.path.join(MODEL_SAVE_DIR, f'cgan_model_{DATASET_NAME}.pt')
-    generator = Generator(X_tr_s.shape[1], data['output_dim'], CGAN_CONFIG).to(DEVICE)
+    generator = Generator(X_tr_s.shape[1], CGAN_CONFIG['noise_dim'], data['output_dim'], CGAN_CONFIG).to(DEVICE)
     discriminator = Discriminator(X_tr_s.shape[1], data['output_dim'], CGAN_CONFIG).to(DEVICE)
     
-    optim_g = optim.AdamW(generator.parameters(), lr=CGAN_CONFIG['lr_g'], weight_decay=CGAN_CONFIG['weight_decay'])
-    optim_d = optim.AdamW(discriminator.parameters(), lr=CGAN_CONFIG['lr_d'], weight_decay=CGAN_CONFIG['weight_decay'])
+    optim_g = optim.Adam(generator.parameters(), lr=CGAN_CONFIG['lr_g'], betas=(0.5, 0.9))
+    optim_d = optim.Adam(discriminator.parameters(), lr=CGAN_CONFIG['lr_d'], betas=(0.5, 0.9))
     
     scheduler_g = optim.lr_scheduler.ReduceLROnPlateau(optim_g, mode='min', factor=0.7, patience=15)
-    criterion_gan = nn.BCEWithLogitsLoss()
 
-    should_train = True
-    if os.path.exists(model_path) and not FORCE_RETRAIN:
-        print(f"Loading existing CGAN model: {model_path}")
-        checkpoint = torch.load(model_path, map_location=DEVICE, weights_only=False)
-        generator.load_state_dict(checkpoint['g_state_dict'])
-        discriminator.load_state_dict(checkpoint['d_state_dict'])
-        if not CONTINUE_TRAINING:
-            print("Evaluation only.")
-            should_train = False
+    print(f"Training WGAN-GP for {DATASET_NAME}...")
+    ds = TensorDataset(torch.tensor(X_tr_s, dtype=torch.float32), torch.tensor(y_tr_s, dtype=torch.float32))
+    dl = DataLoader(ds, batch_size=CGAN_CONFIG['batch_size'], shuffle=True, drop_last=True)
+    
+    X_val_t = torch.tensor(X_val_s, dtype=torch.float32, device=DEVICE)
+    y_val_t = torch.tensor(y_val_s, dtype=torch.float32, device=DEVICE)
 
-    if should_train:
-        print(f"Training CGAN model for {DATASET_NAME} with {data['output_dim']} targets...")
-        ds = TensorDataset(torch.tensor(X_tr_s, dtype=torch.float32), torch.tensor(y_tr_s, dtype=torch.float32))
-        dl = DataLoader(ds, batch_size=CGAN_CONFIG['batch_size'], shuffle=True, drop_last=True)
+    best_val, wait = float('inf'), 0
+    best_g_state = None
+
+    for epoch in range(CGAN_MAX_EPOCHS):
+        generator.train()
+        discriminator.train()
         
-        X_val_t = torch.tensor(X_val_s, dtype=torch.float32, device=DEVICE)
-        y_val_t = torch.tensor(y_val_s, dtype=torch.float32, device=DEVICE)
+        for xb, yb in dl:
+            xb, yb = xb.to(DEVICE), yb.to(DEVICE)
+            batch_size = xb.size(0)
 
-        best_val, wait = float('inf'), 0
-        best_g_state = None
-
-        for epoch in range(CGAN_MAX_EPOCHS):
-            generator.train()
-            discriminator.train()
-            
-            for xb, yb in dl:
-                xb, yb = xb.to(DEVICE), yb.to(DEVICE)
-                batch_size = xb.size(0)
-                
-                real_labels = torch.ones(batch_size, 1, device=DEVICE)
-                fake_labels = torch.zeros(batch_size, 1, device=DEVICE)
-
-                # 1. Train Discriminator
+            # 1. Train Discriminator (Critic)
+            for _ in range(CGAN_CONFIG['n_critic']):
                 optim_d.zero_grad()
-                pred_real = discriminator(xb, yb)
-                loss_d_real = criterion_gan(pred_real, real_labels)
-                y_fake = generator(xb)
-                pred_fake = discriminator(xb, y_fake.detach())
-                loss_d_fake = criterion_gan(pred_fake, fake_labels)
-                loss_d = (loss_d_real + loss_d_fake) / 2
+                z = torch.randn(batch_size, CGAN_CONFIG['noise_dim'], device=DEVICE)
+                y_fake = generator(xb, z).detach()
+                
+                loss_d_real = discriminator(xb, yb).mean()
+                loss_d_fake = discriminator(xb, y_fake).mean()
+                
+                gp = compute_gradient_penalty(discriminator, yb, y_fake, xb)
+                loss_d = -loss_d_real + loss_d_fake + CGAN_CONFIG['lambda_gp'] * gp
+                
                 loss_d.backward()
                 optim_d.step()
 
-                # 2. Train Generator
-                optim_g.zero_grad()
-                pred_fake_g = discriminator(xb, y_fake)
-                loss_g_gan = criterion_gan(pred_fake_g, real_labels)
-                loss_g_mse = log_domain_mse_loss(y_fake, yb, scaler_y)
-                loss_g_smooth = spectral_smoothness_penalty_from_scaled(y_fake, scaler_y, 0)
-                
-                loss_g = loss_g_gan + CGAN_CONFIG['lambda_mse'] * (loss_g_mse + CGAN_CONFIG['smoothness_lambda'] * loss_g_smooth)
-                loss_g.backward()
-                optim_g.step()
-
-            generator.eval()
-            with torch.no_grad():
-                vyp = generator(X_val_t)
-                val_mse = log_domain_mse_loss(vyp, y_val_t, scaler_y)
-                val_smooth = spectral_smoothness_penalty_from_scaled(vyp, scaler_y, 0)
-                val_loss = (val_mse + CGAN_CONFIG['smoothness_lambda'] * val_smooth).item()
-
-            scheduler_g.step(val_loss)
+            # 2. Train Generator
+            optim_g.zero_grad()
+            z = torch.randn(batch_size, CGAN_CONFIG['noise_dim'], device=DEVICE)
+            y_fake = generator(xb, z)
             
-            if epoch == 0 or (epoch + 1) % 20 == 0:
-                print(f"Epoch {epoch+1:03d} | Val Loss: {val_loss:.6f}")
+            loss_g_gan = -discriminator(xb, y_fake).mean()
+            loss_g_mse = log_domain_mse_loss(y_fake, yb, scaler_y)
+            loss_g_smooth = spectral_smoothness_penalty_from_scaled(y_fake, scaler_y, 0)
+            
+            loss_g = loss_g_gan + CGAN_CONFIG['lambda_mse'] * (loss_g_mse + CGAN_CONFIG['smoothness_lambda'] * loss_g_smooth)
+            loss_g.backward()
+            optim_g.step()
 
-            if val_loss < best_val - 1e-5:
-                best_val, wait = val_loss, 0
-                best_g_state = {k: v.detach().clone() for k, v in generator.state_dict().items()}
-                best_d_state = {k: v.detach().clone() for k, v in discriminator.state_dict().items()}
-            else:
-                wait += 1
-                if wait >= CGAN_PATIENCE:
-                    break
+        generator.eval()
+        with torch.no_grad():
+            z_val = torch.randn(X_val_t.size(0), CGAN_CONFIG['noise_dim'], device=DEVICE)
+            vyp = generator(X_val_t, z_val)
+            val_mse = log_domain_mse_loss(vyp, y_val_t, scaler_y)
+            val_smooth = spectral_smoothness_penalty_from_scaled(vyp, scaler_y, 0)
+            val_loss = (val_mse + CGAN_CONFIG['smoothness_lambda'] * val_smooth).item()
 
-        if best_g_state:
-            generator.load_state_dict(best_g_state)
-            discriminator.load_state_dict(best_d_state)
-            torch.save({
-                'g_state_dict': best_g_state,
-                'd_state_dict': best_d_state,
-            }, model_path)
+        scheduler_g.step(val_loss)
+        
+        if epoch == 0 or (epoch + 1) % 20 == 0:
+            print(f"Epoch {epoch+1:03d} | Val Loss: {val_loss:.6f}")
+
+        if val_loss < best_val - 1e-5:
+            best_val, wait = val_loss, 0
+            best_g_state = {k: v.detach().clone() for k, v in generator.state_dict().items()}
+        else:
+            wait += 1
+            if wait >= CGAN_PATIENCE:
+                print(f"Early stopping at epoch {epoch+1}")
+                break
+
+    if best_g_state:
+        generator.load_state_dict(best_g_state)
+        torch.save({'g_state_dict': best_g_state}, model_path)
 
     # Final Evaluation
     generator.eval()
     with torch.no_grad():
-        pred_te_s = generator(torch.tensor(X_te_s, dtype=torch.float32, device=DEVICE)).cpu().numpy()
+        z_te = torch.randn(X_te_s.shape[0], CGAN_CONFIG['noise_dim'], device=DEVICE)
+        pred_te_s = generator(torch.tensor(X_te_s, dtype=torch.float32, device=DEVICE), z_te).cpu().numpy()
     
-    evaluate_predictions(y_te_s, pred_te_s, scaler_y, f"CGAN - {DATASET_NAME.upper()} Test Evaluation")
+    evaluate_predictions(y_te_s, pred_te_s, scaler_y, f"WGAN-GP - {DATASET_NAME.upper()} Test")
 
 if __name__ == '__main__':
     main()
