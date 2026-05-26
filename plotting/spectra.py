@@ -16,7 +16,6 @@ def main():
     poly = data['poly']
     
     # 2. Evaluation
-    kit.r2_bars(ev["r2_per_output"], f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} R2 Scores", PLOTS_DIR / "r2_scores.png")
     kit.selected_scatter(ev, periods, f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} Predictions", has_pgv, PLOTS_DIR / "pred_scatter.png")
     kit.spectral(ev, periods, f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} Spectral Performance", offset, PLOTS_DIR / "spectral_band.png")
     

@@ -164,10 +164,10 @@ def r2_bars(r2, title, path):
     v = np.asarray(r2, float)
     ax.bar(np.arange(len(v)), v, color="#0072B2", edgecolor="white", linewidth=0.5, alpha=0.9)
     ax.set_xlabel("Output index (0=PGA)")
-    ax.set_ylabel("R2 (Clipped at 0)")
+    ax.set_ylabel("R2")
     ax.set_title(title, pad=10)
-    # Since metrics are now clipped [0, 1], set a standard range
-    ax.set_ylim(-0.05, 1.05)
+    # Clip only the upper bound, allow negative R2 to be visible
+    ax.set_ylim(min(0.0, np.nanmin(v) * 1.05), 1.05)
     ax.grid(axis="y", alpha=0.2)
     save(fig, path)
 
@@ -187,7 +187,7 @@ def selected_scatter(ev, periods, label, has_pgv, path):
         ax.plot(l, l, color="#222222", linestyle="--", linewidth=1, alpha=0.8)
         ax.set(xscale="log", yscale="log", xlim=l, ylim=l)
         ax.grid(True, which="both", alpha=0.2)
-        cap(ax, f"{t} | R2={ev['r2_per_output'][idx]:.4f}", i, wrap=32)
+        # cap(ax, f"{t} | R2={ev['r2_per_output'][idx]:.4f}", i, wrap=32)
     fig.suptitle(label, fontsize=16, fontweight="bold")
     fig.supxlabel("Observed (original units, log scale)", fontsize=14, fontweight="bold")
     fig.supylabel("Predicted (original units, log scale)", fontsize=14, fontweight="bold")

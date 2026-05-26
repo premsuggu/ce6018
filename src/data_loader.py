@@ -57,6 +57,25 @@ DATASET_REGISTRY = {
         },
         'target_matrix': 'U_geomean_Hor_new',
         'period_vector': 'period'
+    },
+    'india': {
+        'path': 'dataset/India_ResP.csv',
+        'format': 'csv',
+        'feature_map': {
+            'M': 'mag',
+            'RJB': 'dist',
+            'Evdepth_km_': 'depth'
+        },
+        'soil_class_col': 'Vs30Sc',
+        'mech_raw_col': 'FM_Type',
+        'mech_map': {
+            'Strike-slip': 3.0,
+            'Normal (down-dip extension)': 1.0,
+            'Thrust': 2.0,
+            'Oblique-Thrust (Reverse+SS)': 2.5
+        },
+        'target_map': {'PGA': 'pga', 'PGV': 'pgv'},
+        'sa_pattern': r'^D_T([\d.]+)$'
     }
 }
 
@@ -65,7 +84,7 @@ DATASET_REGISTRY = {
 # -----------------------------
 
 class UnifiedDataLoader:
-    def __init__(self, dataset_name, test_size=TEST_SIZE, val_frac=VAL_FRAC, random_seed=RANDOM_SEED):
+    def __init__(self, dataset_name, test_size=TEST_SIZE, val_frac=VAL_FRAC, random_seed=RANDOM_SEED, is_tabnet=False):
         if dataset_name not in DATASET_REGISTRY:
             raise ValueError(f"Dataset '{dataset_name}' not found.")
         self.config = DATASET_REGISTRY[dataset_name]
@@ -73,6 +92,7 @@ class UnifiedDataLoader:
         self.test_size = test_size
         self.val_frac = val_frac
         self.random_seed = random_seed
+        self.is_tabnet = is_tabnet
         self.df = None
 
     def _load_raw(self):
@@ -108,9 +128,13 @@ class UnifiedDataLoader:
                     if m: df = df.rename(columns={col: f'sa_{float(m.group(1)):.3f}'})
 
         # 2. Dataset-specific derived logic
-        if self.dataset_name == 'him' and 'soil_class_col' in self.config:
-            # Map soil class to vs30 proxy
+        # Handle Soil Class -> Vs30 Proxy
+        if 'soil_class_col' in self.config and self.config['soil_class_col'] in df.columns:
             df['vs30'] = df[self.config['soil_class_col']].astype(str).str.strip().str.upper().str[0].map(CLASS_MEAN_VS30)
+            
+        # Handle Mechanism Mapping
+        if 'mech_map' in self.config and self.config.get('mech_raw_col') in df.columns:
+            df['mech'] = df[self.config['mech_raw_col']].map(self.config['mech_map'])
 
         # 3. Numeric Conversion & Cleaning
         cols_to_check = [c for c in df.columns if any(c.startswith(pre) for p in ['mag','dist','vs30','mech','depth','pga','pgv','sa_'] for pre in [p])]
@@ -139,16 +163,34 @@ class UnifiedDataLoader:
         
         # Fixed 6-feature input set: Magnitude, Rjb, Log(Rjb), Log(Vs30), vs30, Fault type
         self.train_in = ['mag', 'dist', 'log10_dist', 'log10_vs30', 'vs30', 'mech']
-        # Ensure all required training columns exist
+
+        # Standard Loader Override for TabNet OHE
+        if getattr(self, 'is_tabnet', False):
+            df['log10_Rjb'] = np.log10(df['dist'])
+            df['log10_Vs30'] = np.log10(df['vs30'])
+            for m in [0, 1, 2, 3]: df[f'Mech_{m}'] = (df['mech'] == m).astype('float32')
+            
+            def get_s(v):
+                best_diff = 99999
+                best_cls = 3
+                for k, cv in CLASS_MEAN_VS30.items():
+                    if abs(v - cv) < best_diff:
+                        best_diff = abs(v - cv)
+                        best_cls = {'A':1, 'B':2, 'C':3, 'D':4, 'E':5}[k]
+                return best_cls
+            site_ints = df['vs30'].apply(get_s)
+            for c in [1, 2, 3, 4, 5]: df[f'Site_{c}'] = (site_ints == c).astype('float32')
+            
+            self.train_in = ['mag', 'log10_Rjb', 'log10_Vs30', 'Mech_0', 'Mech_1', 'Mech_2', 'Mech_3', 'Site_1', 'Site_2', 'Site_3', 'Site_4', 'Site_5']
+            
+        # Ensure fallback
         for col in self.train_in:
-            if col not in df.columns:
-                df[col] = 0.0 # Safety fallback
-        
+            if col not in df.columns: df[col] = 0.0
+
         self.train_out = [f'log10_{c}' for c in self.output_cols]
-        
         self.df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=self.train_in + self.train_out).reset_index(drop=True)
-        print(f"Loaded {self.dataset_name}: {len(self.df)} records, {len(self.train_in)} inputs, {len(self.train_out)} outputs.")
         return self.df
+
 
     def get_splits(self):
         if self.df is None: self.load_and_standardize()

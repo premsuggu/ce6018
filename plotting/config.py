@@ -14,8 +14,8 @@ from utils import DEVICE
 # ==========================================
 # 1. CONFIGURATION
 # ==========================================
-ACTIVE_MODEL_PATH = "results\models\\cae\\cae_model_nga.pt"
-MODEL_TYPE = 'cvae'  
+ACTIVE_MODEL_PATH = 'results\\tabnet\\source_model.zip'
+MODEL_TYPE = 'tabnet'  
 DATASET_TYPE = 'nga'   
 
 PLOTS_DIR = Path('plots')
@@ -29,19 +29,13 @@ def eval_scaled(y_true_s, y_pred_s, sy, label):
     yt_org = 10 ** yt
     yp_org = 10 ** yp
     
-    # Calculate R2 using the standard formula: 1 - SS_res / SS_tot
-    # This accurately reflects bias and scale errors and will not be inflated.
-    r2_per_out = [float(r2_score(yt[:, i], yp[:, i])) for i in range(yt.shape[1])]
-    avg_r2 = float(np.mean(r2_per_out))
 
     return {
         'label': label,
-        'r2': avg_r2,
         'mae': float(mean_absolute_error(yt, yp)),
         'mse': float(mean_squared_error(yt, yp)),
         'rmse': float(np.sqrt(mean_squared_error(yt, yp))),
         'mape': float(np.mean(np.abs((yt_org - yp_org) / (yt_org + 1e-12))) * 100),
-        'r2_per_output': r2_per_out,
         'y_true_log': yt,
         'y_pred_log': yp,
     }
@@ -98,7 +92,7 @@ def load_evaluation_data():
     if not os.path.exists(ACTIVE_MODEL_PATH):
         raise FileNotFoundError(f'Error: Model not found at {ACTIVE_MODEL_PATH}')
 
-    loader = UnifiedDataLoader(DATASET_TYPE)
+    loader = UnifiedDataLoader(DATASET_TYPE, is_tabnet=(MODEL_TYPE == 'tabnet'))
     df_clean = loader.load_and_standardize()
     splits = loader.get_splits()
 
@@ -117,7 +111,7 @@ def load_evaluation_data():
     
     # Are we evaluating a TabNet transfer model?
     if MODEL_TYPE == 'tabnet' and DATASET_TYPE == 'him':
-        loader_nga = UnifiedDataLoader('nga')
+        loader_nga = UnifiedDataLoader('nga', is_tabnet=True)
         loader_nga.load_and_standardize()
         nga_splits = loader_nga.get_splits()
         scaler_X.fit(nga_splits['X_train'])
@@ -310,11 +304,20 @@ def build_input_vector(input_cols, mag=6.5, dist=20.0, mech=0.0, vs30=None, cls=
     val_map = {
         'mag': mag,
         'dist': dist,
-        'log10_dist': np.log10(dist) if dist > 0 else 0,
-        'log10_vs30': np.log10(vs30) if vs30 > 0 else 0,
+        'log10_Rjb': np.log10(dist) if dist > 0 else 0,
+        'log10_Vs30': np.log10(vs30) if vs30 > 0 else 0,
         'vs30': vs30,
-        'mech': mech
+        'mech': mech,
+        'Mech_0': 1.0 if mech == 0 else 0.0,
+        'Mech_1': 1.0 if mech == 1 else 0.0,
+        'Mech_2': 1.0 if mech == 2 else 0.0,
+        'Mech_3': 1.0 if mech == 3 else 0.0,
     }
+    
+    site_map = {'A':1, 'B':2, 'C':3, 'D':4, 'E':5}
+    s_idx = site_map.get(cls, 2)
+    for i in range(1, 6): val_map[f'Site_{i}'] = 1.0 if s_idx == i else 0.0
+
     
     # Strictly follow the input_cols order provided by the loader
     arr = []

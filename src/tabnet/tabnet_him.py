@@ -37,7 +37,7 @@ def main():
 
     print("Loading datasets for transfer learning...")
     data_src = load_dataset('nga')
-    data_him = load_dataset('him')
+    data_him = load_dataset('india')
     
     # Calculate indices to keep from source model
     target_indices_to_keep = [data_src['output_cols'].index(col) for col in data_him['output_cols'] if col in data_src['output_cols']]
@@ -76,10 +76,14 @@ def main():
 
     if should_train:
         print(f"Fine-tuning model on Himalayan data ({data_him['output_dim']} targets)...")
+        sa_start_idx = 0
+        if 'log10_pga' in data_him['output_cols']: sa_start_idx += 1
+        if 'log10_pgv' in data_him['output_cols']: sa_start_idx += 1
+        
         train_transfer_model(
             model, X_tr_s, y_tr_s, X_val_s, y_val_s,
             BEST_TRANSFER_CFG, FINAL_TRANSFER_EPOCHS, scaler_y,
-            sa_start_idx=1 if 'log10_pga' in data_him['output_cols'] else 0
+            sa_start_idx=sa_start_idx
         )
         model.save_model(transfer_model_path)
 
