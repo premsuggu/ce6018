@@ -271,7 +271,10 @@ def prepare_transfer_bundle(nga_path, him_path):
             "PGA": "PGA (g)",
         }
     )
-    him["Mechanism Based on Rake Angle"] = him["Fault_Mechanisc"].astype(str).str.lower().apply(_fault_to_mech_code)
+    if pd.api.types.is_numeric_dtype(him["Fault_Mechanisc"]):
+        him["Mechanism Based on Rake Angle"] = him["Fault_Mechanisc"].astype("float32")
+    else:
+        him["Mechanism Based on Rake Angle"] = him["Fault_Mechanisc"].astype(str).str.lower().apply(_fault_to_mech_code)
     him["NEHRP_Class"] = him["Soil_site_class"].astype(str).str.strip().str.upper().str[0]
     him["NEHRP_Class"] = him["NEHRP_Class"].where(him["NEHRP_Class"].isin(CLASS_MEAN_VS30), np.nan)
     him["NEHRP_Class_Encoded"] = him["NEHRP_Class"].map(NEHRP_TO_INT).astype("float32")
