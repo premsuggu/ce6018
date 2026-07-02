@@ -643,7 +643,7 @@ def _predict_ground_motion_vector(model, scaler_X, scaler_y, mw, rjb, mechanism,
     vs30_proxy = float(CLASS_MEAN_VS30[str(nehrp_class).strip().upper()])
     nehrp_encoded = float(NEHRP_TO_INT[str(nehrp_class).strip().upper()])
     x_raw = np.array([[mw, rjb, mechanism, nehrp_encoded, np.log10(vs30_proxy), np.log10(rjb)]], dtype=np.float32)
-    return make_predict_fn(model, scaler_X, scaler_y)(x_raw)[0]
+    return 10 ** make_predict_fn(model, scaler_X, scaler_y)(x_raw)[0]
 
 
 def _predict_direct_curve(model, scaler_X, scaler_y, output_idx, mw, rjb_grid, mechanism, nehrp_class):
@@ -700,9 +700,16 @@ def _enforce_non_crossing(curves, mw_values):
     log_curves = np.log10(np.clip(np.asarray(curves, dtype=float), 1e-12, None))
     mw_values = np.asarray(mw_values, dtype=float)
     for j in range(log_curves.shape[1]):
-        ir = IsotonicRegression(increasing=True, out_of_bounds="clip")
-        log_curves[:, j] = ir.fit_transform(mw_values, log_curves[:, j])
-    return np.clip(10 ** log_curves, 1e-12, None)
+        valid = np.isfinite(log_curves[:, j])
+        if np.sum(valid) > 1:
+            ir = IsotonicRegression(increasing=True, out_of_bounds="clip")
+            log_curves[valid, j] = ir.fit_transform(mw_values[valid], log_curves[valid, j])
+    return np.where(np.isnan(log_curves), np.nan, np.clip(10 ** log_curves, 1e-12, None))
+
+
+def _subplot_caption(ax, text, index, wrap=48):
+    import textwrap
+    ax.text(0.5, -0.16, textwrap.fill(f"({chr(97 + index)}) {text}", wrap), ha="center", va="top", transform=ax.transAxes, fontsize=12, fontweight="bold")
 
 
 def plot_parametric_spectra(
@@ -738,11 +745,6 @@ def plot_parametric_spectra(
             ylim = _quantile_lims(np.concatenate(valid_y), positive=True)
             if ylim is not None:
                 ax.set_ylim(*ylim)
-
-    def _subplot_caption(ax, text, index, wrap=48):
-        import textwrap
-
-        ax.text(0.5, -0.16, textwrap.fill(f"({chr(97 + index)}) {text}", wrap), ha="center", va="top", transform=ax.transAxes, fontsize=12, fontweight="bold")
 
     # Use representative curves generated from the trained model.
     rjb_vals = [5.0, 25.0, 50.0, 75.0]
