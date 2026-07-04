@@ -243,6 +243,51 @@ def prepare_source_bundle(nga_path):
         "period_cols": period_cols,
         "input_cols": input_cols,
         "output_cols": output_cols,
+    }
+
+
+def prepare_truncated_source_bundle(nga_path, him_path):
+    nga_path = Path(nga_path)
+    him_path = Path(him_path)
+    
+    nga_temp = pd.read_excel(nga_path, engine="calamine", nrows=0)
+    nga_period_cols = [c for c in nga_temp.columns if c.startswith("T") and c.endswith("S") and period_to_float(c) <= 4.0]
+    nga_period_cols = sorted(nga_period_cols, key=period_to_float)
+
+    him_temp = pd.read_csv(him_path, nrows=0)
+    him_period_cols = [c for c in him_temp.columns if c.startswith("T") and c.endswith("S") and period_to_float(c) <= 4.0]
+    him_period_cols = sorted(him_period_cols, key=period_to_float)
+    common_periods = sorted(set(nga_period_cols) & set(him_period_cols), key=period_to_float)
+
+    usecols = [
+        "Earthquake Magnitude",
+        "Joyner-Boore Dist. (km)",
+        "Mechanism Based on Rake Angle",
+        "PGA (g)",
+        "Preferred NEHRP Based on Vs30",
+    ] + common_periods
+    df = pd.read_excel(nga_path, engine="calamine", usecols=usecols)
+    df["NEHRP_Class"] = df["Preferred NEHRP Based on Vs30"].astype(str).str.strip().str.upper().str[0]
+    df["NEHRP_Class"] = df["NEHRP_Class"].where(df["NEHRP_Class"].isin(CLASS_MEAN_VS30), np.nan)
+    df["NEHRP_Class_Encoded"] = df["NEHRP_Class"].map(NEHRP_TO_INT).astype("float32")
+    df["Vs30_proxy"] = df["NEHRP_Class"].map(CLASS_MEAN_VS30).astype("float32")
+
+    df = _clean_base_features(df, common_periods, is_nga=True)
+    input_cols = [
+        "Earthquake Magnitude",
+        "Joyner-Boore Dist. (km)",
+        "Mechanism Based on Rake Angle",
+        "NEHRP_Class_Encoded",
+        "log10_Vs30_proxy",
+        "log10_Rjb",
+    ]
+    output_cols = ["log10_PGA"] + [f"log10_{p}" for p in common_periods]
+    splits = _make_splits(df, input_cols, output_cols)
+    return {
+        "df_clean": df,
+        "period_cols": common_periods,
+        "input_cols": input_cols,
+        "output_cols": output_cols,
         **splits,
     }
 
@@ -336,10 +381,10 @@ def _clean_base_features(df, periods, is_nga=False):
         "NEHRP_Class_Encoded",
         "PGA (g)",
     ] + list(periods)
-    if is_nga:
+    if is_nga and "PGV (cm/sec)" in df.columns:
         base_cols.append("PGV (cm/sec)")
     filter_cols = ["Joyner-Boore Dist. (km)", "Vs30_proxy", "PGA (g)"] + list(periods)
-    if is_nga:
+    if is_nga and "PGV (cm/sec)" in df.columns:
         filter_cols.append("PGV (cm/sec)")
     for col in filter_cols:
         if col in df.columns:
@@ -508,11 +553,12 @@ def train_with_physics(
         scheduler.step(metrics["selection_loss"])
         history.append(metrics)
 
-        print(
-            f"Epoch {epoch + 1:03d} | val_loss={metrics['selection_loss']:.6f} | "
-            f"data={metrics['data_loss']:.6f} | anchor={metrics['anchor_loss']:.6f} | "
-            f"phys={metrics['physics_loss']:.6f} | lr={optimizer.param_groups[0]['lr']:.2e}"
-        )
+        if (epoch + 1) == 1 or (epoch + 1) == int(cfg["max_epochs"]) or (epoch + 1) % 10 == 0:
+            print(
+                f"Epoch {epoch + 1:03d} | val_loss={metrics['selection_loss']:.6f} | "
+                f"data={metrics['data_loss']:.6f} | phys={metrics['physics_loss']:.6f} | "
+                f"lr={optimizer.param_groups[0]['lr']:.2e}"
+            )
 
         if metrics["selection_loss"] < best_score - 1e-6:
             best_score = metrics["selection_loss"]
@@ -533,6 +579,21 @@ def train_with_physics(
             break
 
     model.network.load_state_dict(best_state)
+
+    # Compute and print final anchor loss on validation set
+    x_val_scaled = bundle["scaler_X"].transform(bundle["X_val_raw"])
+    x_t = torch.tensor(x_val_scaled, dtype=torch.float32, device=DEVICE)
+    model.network.eval()
+    base_model.network.eval()
+    with torch.no_grad():
+        out = model.network(x_t)
+        base_out = base_model.network(x_t)
+        yp = out[0] if isinstance(out, tuple) else out
+        yref = base_out[0] if isinstance(base_out, tuple) else base_out
+        final_anchor_loss = float(log_domain_anchor_loss(yp, yref).item())
+    print(f"Final Validation Anchor Loss: {final_anchor_loss:.6f}")
+    best_metrics["anchor_loss"] = final_anchor_loss
+
     return history, best_metrics
 
 
@@ -616,9 +677,9 @@ def _build_att_specs(period_cols):
     for tp in focused_targets:
         vals = np.array([period_to_float(c) for c in period_cols], dtype=float)
         idx = int(np.argmin(np.abs(vals - float(tp))))
-        chosen.append((tp, period_cols[idx], float(vals[idx])))
+        chosen.append((tp, period_cols[idx], float(vals[idx]), idx))
     specs = [{"name": "PGA", "plot_col": "PGA (g)", "ylabel": "PGA, g", "title": "PGA", "output_idx": 0}]
-    for tp, col, used_p in chosen:
+    for tp, col, used_p, p_idx in chosen:
         specs.append(
             {
                 "name": f"SA target={tp:.1f}s",
@@ -626,6 +687,7 @@ def _build_att_specs(period_cols):
                 "ylabel": f"SA ({used_p:.3f}s), g",
                 "title": f"SA target={tp:.1f}s, used={used_p:.3f}s",
                 "output_idx": None,
+                "period_idx": p_idx,
                 "src_col": col,
                 "target_period": tp,
                 "used_period": used_p,
@@ -653,58 +715,6 @@ def _predict_direct_curve(model, scaler_X, scaler_y, output_idx, mw, rjb_grid, m
     ]
     return np.asarray(vals, dtype=float)
 
-
-def _smooth_monotone_curve(rjb_grid, y_raw, y_floor=None, y_ceiling=None, n_bins=14):
-    x = np.asarray(rjb_grid, dtype=float)
-    y = np.asarray(y_raw, dtype=float)
-    ok = np.isfinite(x) & np.isfinite(y) & (x > 0) & (y > 0)
-    if np.sum(ok) < 4:
-        return np.where(np.isfinite(y) & (y > 0), y, np.nan)
-    x = x[ok]
-    y = y[ok]
-    logx = np.log10(x)
-    logy = np.log10(y)
-    qlo, qhi = np.quantile(logy, [0.01, 0.99])
-    logy = np.clip(logy, qlo, qhi)
-    n_bins = int(max(4, min(n_bins, len(logx) // 4 or 4)))
-    edges = np.linspace(logx.min(), logx.max(), n_bins + 1)
-    centers, medians = [], []
-    for i in range(n_bins):
-        mask = (logx >= edges[i]) & (logx <= edges[i + 1]) if i == n_bins - 1 else (logx >= edges[i]) & (logx < edges[i + 1])
-        if np.sum(mask) < 2:
-            continue
-        centers.append(np.median(logx[mask]))
-        medians.append(np.median(logy[mask]))
-    if len(centers) < 3:
-        centers = logx
-        medians = logy
-    else:
-        centers = np.asarray(centers, dtype=float)
-        medians = np.asarray(medians, dtype=float)
-    order = np.argsort(centers)
-    centers = centers[order]
-    medians = medians[order]
-    monotone = IsotonicRegression(increasing=False, out_of_bounds="clip")
-    smooth_y = monotone.fit_transform(centers, medians)
-    interpolator = PchipInterpolator(centers, smooth_y, extrapolate=True)
-    y_eval = 10 ** interpolator(np.log10(rjb_grid))
-    y_eval = np.where(np.isfinite(y_eval) & (y_eval > 0), y_eval, np.nan)
-    if y_floor is not None:
-        y_eval = np.maximum(y_eval, float(y_floor))
-    if y_ceiling is not None:
-        y_eval = np.minimum(y_eval, float(y_ceiling))
-    return y_eval
-
-
-def _enforce_non_crossing(curves, mw_values):
-    log_curves = np.log10(np.clip(np.asarray(curves, dtype=float), 1e-12, None))
-    mw_values = np.asarray(mw_values, dtype=float)
-    for j in range(log_curves.shape[1]):
-        valid = np.isfinite(log_curves[:, j])
-        if np.sum(valid) > 1:
-            ir = IsotonicRegression(increasing=True, out_of_bounds="clip")
-            log_curves[valid, j] = ir.fit_transform(mw_values[valid], log_curves[valid, j])
-    return np.where(np.isnan(log_curves), np.nan, np.clip(10 ** log_curves, 1e-12, None))
 
 
 def _subplot_caption(ax, text, index, wrap=48):
@@ -828,18 +838,26 @@ def plot_focused_attenuation(
                 scatter_labels.append(lbl)
         rjb_grid = np.geomspace(x_limits[0], x_limits[1], 240)
         y_curves = []
-        if panel_idx == 0:
-            output_idx = 0
+        if spec.get("output_idx") is not None:
+            output_idx = spec["output_idx"]
+        elif spec.get("idx") is not None:
+            output_idx = spec["idx"]
+        elif spec.get("period_idx") is not None:
+            output_idx = int(sa_start_idx + spec["period_idx"])
         else:
-            output_idx = int(sa_start_idx + panel_idx - 1)
+            if panel_idx == 0:
+                output_idx = 0
+            else:
+                output_idx = int(sa_start_idx + panel_idx - 1)
 
         for mw in CURVE_MW_VALUES:
             raw = _predict_direct_curve(model, scaler_X, scaler_y, output_idx, mw, rjb_grid, mechanism, nehrp_class)
-            smooth = _smooth_monotone_curve(rjb_grid, raw, y_floor=y_floor, y_ceiling=y_ceiling, n_bins=16)
-            y_curves.append(smooth)
-        y_curves = _enforce_non_crossing(y_curves, CURVE_MW_VALUES)
+            y_curves.append(raw)
+        
         for mw, c, y_curve in zip(CURVE_MW_VALUES, CURVE_COLORS, y_curves):
-            line = ax.plot(rjb_grid, y_curve, color=c, linewidth=2.1)[0]
+            # Mask out non-positive values to prevent log scale errors
+            valid_y = np.where(np.isfinite(y_curve) & (y_curve > 0), y_curve, np.nan)
+            line = ax.plot(rjb_grid, valid_y, color=c, linewidth=2.1)[0]
             label = f"Mw={mw:.1f}"
             if label not in line_labels:
                 line_handles.append(line)

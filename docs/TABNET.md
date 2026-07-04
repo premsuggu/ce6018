@@ -21,3 +21,4 @@ The training scripts support a flexible lifecycle:
 ## Results
 - **Checkpoints**: Saved in `results/models/tabnet/` as `.zip` files.
 - **Plots**: Generated using the Universal Plotting Suite in `plotting/`.
+- **Physics-aware attenuation figure**: `python plotting/tabnet_src_physical.py --dataset both` reproduces the old source/Himalayan panels with monotone smoothing and non-crossing magnitude envelopes.
