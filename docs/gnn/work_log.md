@@ -1,0 +1,33 @@
+# GNN Engineering Work Log
+
+## Milestone: Phase 1 — Modular GNN Engine Implementation
+
+### Date: 2026-09-05
+
+### Objectives Completed:
+1. **Repository & Architecture Exploration:**
+   * Analyzed all 35 cells of [`others/gnn/GNN.ipynb`](../../others/gnn/GNN.ipynb).
+   * Verified NGA-West2 Excel structure (21,540 rows × 274 columns).
+   * Extracted exact architecture: 2-layer `NNConv` with Edge MLPs, 8D node features, 3D edge attributes, and dual heads (106 PSA periods + 1 PGA).
+2. **Implementation of `src/gnn/`:**
+   * [`src/gnn/dataset.py`](../../src/gnn/dataset.py): Automated NGA flatfile screening, Haversine KNN graph compilation, event-based splitting, training normalization stats, and PyG DataLoaders.
+   * [`src/gnn/model.py`](../../src/gnn/model.py): Exact `SeismicGNN` and `SeismicGNN_3Layer` classes preserving normalization buffers and dual readout heads.
+   * [`src/gnn/loss.py`](../../src/gnn/loss.py): `DualMSELoss` and `PhysicsPINNLoss` (synthetic probe scenarios on 3-node ring topology).
+   * [`src/gnn/trainer.py`](../../src/gnn/trainer.py): `EarlyStopping`, `train_gnn` training loop with LR scheduler, and `finetune_pinn` fine-tuning engine.
+   * [`src/gnn/metrics.py`](../../src/gnn/metrics.py): Test set evaluation, station residual extraction, per-period statistics, and 3-component sigma decomposition ($\sigma_{\text{tot}}, \tau, \phi$).
+   * [`src/gnn/__init__.py`](../../src/gnn/__init__.py): Clean module exports with lazy loading.
+3. **Unit Tests Implemented & Passing:**
+   * `tests/gnn/test_dataset.py`: Verified screening rules, -999 removal, natural log transforms, and strict event-level split isolation. (Passed)
+   * `tests/gnn/test_metrics.py`: Verified per-period metrics and 3-component sigma decomposition identity $\sigma_{\text{tot}} = \sqrt{\tau^2 + \phi^2}$. (Passed)
+   * `tests/gnn/test_model.py` and `tests/gnn/test_loss.py`: Created with pytest skips when PyG is absent.
+4. **Documentation Created in `docs/gnn/`:**
+   * `docs/gnn/README.md`: High-level overview and index.
+   * `docs/gnn/graph_formulation.md`: Graph topology, Haversine metric, and screening.
+   * `docs/gnn/model_architecture.md`: In-depth breakdown of `NNConv`, Edge MLPs, and buffers.
+   * `docs/gnn/pinn_calibration.md`: Physics loss formulation and synthetic probes.
+   * `docs/gnn/work_log.md`: Work log.
+
+### Next Steps (Phase 2 & 3):
+* Refactor `src/plotting/` to provide clean, decoupled visualizers for GNN outputs.
+* Build `gnn_nga.ipynb` master notebook in the root workspace.
+* Request user permission for installing `torch_geometric` to execute full integration testing and notebook training.

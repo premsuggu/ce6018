@@ -129,6 +129,7 @@ python src/plotting/explain.py
     - Complete list of dependencies, libraries, and frameworks that will be used
     - Important code snippets or pseudocode to illustrate the approach
     - Estimated timeline and potential risks or challenges
+    - After each implementation step, provide a summary of the changes made and any relevant code snippets or examples to illustrate the modifications.
 
 ### Testing & Quality Assurance
 - After completing any task, ensure the code is properly tested with:

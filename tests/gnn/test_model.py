@@ -1,0 +1,32 @@
+"""
+Unit tests for SeismicGNN architectures.
+"""
+
+import pytest
+import torch
+
+
+def test_seismic_gnn_forward():
+    pyg = pytest.importorskip("torch_geometric")
+    from src.gnn.model import SeismicGNN, SeismicGNN_3Layer
+
+    num_nodes = 6
+    num_periods = 10
+    x = torch.randn(num_nodes, 8)
+    edge_index = torch.tensor([[0, 1, 2, 3, 4, 5],
+                               [1, 2, 3, 4, 5, 0]], dtype=torch.long)
+    edge_attr = torch.randn(6, 3)
+
+    # 2-Layer baseline
+    model_2l = SeismicGNN(node_in=8, edge_dim=3, hidden1=32, hidden2=16, num_outputs=num_periods)
+    psa_pred, pga_pred = model_2l(x, edge_index, edge_attr)
+
+    assert psa_pred.shape == (num_nodes, num_periods)
+    assert pga_pred.shape == (num_nodes, 1)
+
+    # 3-Layer variant
+    model_3l = SeismicGNN_3Layer(node_in=8, edge_dim=3, hidden1=32, hidden2=16, hidden3=8, num_outputs=num_periods)
+    psa_3l, pga_3l = model_3l(x, edge_index, edge_attr)
+
+    assert psa_3l.shape == (num_nodes, num_periods)
+    assert pga_3l.shape == (num_nodes, 1)

@@ -1,0 +1,77 @@
+# SeismicGNN Architecture Guide
+
+This document explains the neural network architecture implemented in [`src/gnn/model.py`](../../src/gnn/model.py), directly adhering to the architecture formulated in [`others/gnn/GNN.ipynb`](../../others/gnn/GNN.ipynb).
+
+---
+
+## 1. Network Overview
+
+`SeismicGNN` is an **Edge-Conditioned Convolutional Graph Neural Network** (`NNConv`) designed to model spatial correlations between recording stations while predicting multi-period response spectra and PGA.
+
+```
+Node Inputs (8D) ──► Input Normalization (x_mean, x_std) ────────────────────────┐
+                                    │                                             │ (Skip Connection)
+                                    ▼                                             │
+                            NNConv 1 (8 -> 256)                                   │
+                           ▲ [Edge MLP 1 (3D -> 32 -> 2048)]                      │
+                                    │                                             │
+                                  ReLU                                            │
+                                    │                                             │
+                                    ▼                                             │
+                            NNConv 2 (256 -> 128)                                 │
+                           ▲ [Edge MLP 2 (3D -> 32 -> 32768)]                     │
+                                    │                                             │
+                                  ReLU                                            │
+                                    │                                             │
+                                    ▼                                             │
+                          Node Embedding (128D)                                   │
+                                    │                                             │
+                                    ├─────────────────────────────────────────────┘
+                                    ▼
+                         Concatenation (128 + 8 = 136D)
+                                    │
+                  ┌─────────────────┴─────────────────┐
+                  ▼                                   ▼
+          Linear(136 -> 64)                   Linear(136 -> 32)
+                  │                                   │
+                ReLU                                ReLU
+                  │                                   │
+          Linear(64 -> 106)                   Linear(32 -> 1)
+                  ▼                                   ▼
+          ln(PSA) Predictions                 ln(PGA) Prediction
+```
+
+---
+
+## 2. Mathematical Components
+
+### A. Edge-Conditioned Convolution (`NNConv`)
+Traditional GCNs use fixed scalar weights for edges. In seismic networks, the spatial relationship between two stations depends strongly on their physical difference in distance ($\Delta R_{jb}$), site velocity difference ($\Delta V_{s30}$), and geometric separation ($D_{\text{haversine}}$).
+
+`NNConv` dynamically generates the filter matrix $\mathbf{\Theta}(\mathbf{e}_{ij})$ for each edge using a dedicated sub-network (Edge MLP):
+$$\mathbf{h}_i^{(l+1)} = \mathbf{\Theta}_{\text{root}}^{(l)} \mathbf{h}_i^{(l)} + \frac{1}{|\mathcal{N}(i)|} \sum_{j \in \mathcal{N}(i)} \mathbf{h}_j^{(l)} \cdot h_{\mathbf{\Theta}}^{(l)}(\mathbf{e}_{ij})$$
+
+* **Edge MLP 1:**
+  $$\mathbf{e}_{ij} \in \mathbb{R}^3 \xrightarrow{\text{Linear}} \mathbb{R}^{32} \xrightarrow{\text{ReLU}} \mathbb{R}^{32} \xrightarrow{\text{Linear}} \mathbb{R}^{8 \times 256}$$
+* **Edge MLP 2:**
+  $$\mathbf{e}_{ij} \in \mathbb{R}^3 \xrightarrow{\text{Linear}} \mathbb{R}^{32} \xrightarrow{\text{ReLU}} \mathbb{R}^{32} \xrightarrow{\text{Linear}} \mathbb{R}^{256 \times 128}$$
+
+### B. Persistent Normalization Buffers
+To prevent training-serving skew, normalization parameters are stored directly inside the model as PyTorch buffers:
+```python
+self.register_buffer('x_mean', x_mean)
+self.register_buffer('x_std', x_std)
+self.register_buffer('e_mean', e_mean)
+self.register_buffer('e_std', e_std)
+```
+When `torch.save(model.state_dict(), path)` is called, all normalization statistics are saved automatically with the weights.
+
+### C. Residual Skip Connection
+Graph convolutions can suffer from over-smoothing if deep message passing dilutes high-frequency local site conditions ($V_{s30}$ at the specific station).
+By concatenating the normalized input $\mathbf{x}_{\text{norm}}$ directly before the readout MLPs:
+$$\mathbf{z}_i = \left[ \mathbf{h}_i^{(2)} \,\|\, \mathbf{x}_{\text{norm}, i} \right] \in \mathbb{R}^{128 + 8 = 136}$$
+the readout heads retain direct access to the local site velocity and station distance alongside the neighborhood-aggregated spatial context.
+
+### D. Dual Readout Heads
+* **PSA Readout:** $\mathbb{R}^{136} \rightarrow \mathbb{R}^{64} \rightarrow \mathbb{R}^{\text{NUM\_PERIODS}}$ (106 spectral periods).
+* **PGA Readout:** $\mathbb{R}^{136} \rightarrow \mathbb{R}^{32} \rightarrow \mathbb{R}^1$ (Peak Ground Acceleration).
