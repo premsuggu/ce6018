@@ -3,15 +3,55 @@
 ## Project Overview
 Earthquake ground motion prediction using deep learning (TabNet, ANN, GAN, VAE, LSTM, BNN). Predicts PGA and spectral accelerations (SA) from source/site parameters (Mw, Rjb, Vs30, etc.).
 
-## Actual Repository Structure (verified)
+## Actual Repository Structure
 ```
 src/plotting/          # Universal plotting suite (ONLY active Python source)
+src/tabnet/            # TabNet code 
+src/gnn/               # Graph Neural Network code
 results/               # Model checkpoints (.zip, .pt) + generated plots
 dataset/               # NGA-West2 (Excel), Himalaya (CSV)
 others/                # Legacy notebooks, training scripts, Optuna trials
-tabnetv2/              # More Optuna trials + model artifacts
-docs/                  # Architecture guides (ANN, TabNet, PINN, Plotting, etc.)
+docs/                  # Documentation directory (contains legacy documentation)
+gnn_nga.ipynb          # GNN training & evaluation pipeline notebook (on NGA-West2)
+tabnet_nga.ipynb       # TabNet training & evaluation pipeline notebook (on NGA-West2)
 ```
+
+## Datasets Guide
+
+The repository houses global and regional ground motion records in `dataset/`:
+
+### 1. Available Datasets
+* **NGA-West2 Global Flatfile** (`dataset/Updated_NGA_West2_Flatfile_RotD50_d050_public_version.xlsx`):
+  - **Scale & Shape:** 21,540 records across 274 columns (~44 MB).
+  - **Primary Purpose:** Main source dataset and base for Graph Neural Network (GNN) graph construction.
+  - **Key Fields:** Event ID (`EQID`), Station ID (`Station ID  No.`), geographic coordinates (`Station Latitude`, `Station Longitude`), source magnitude (`Earthquake Magnitude`), distances (`Joyner-Boore Dist. (km)`, `ClstD (km)`), site velocity (`Vs30 (m/s) selected for analysis`), mechanism (`Mechanism Based on Rake Angle`), and spectral accelerations (`PGA (g)`, `PGV (cm/sec)`, `T0.010S` to `T20.000S`).
+  - **Spatial Coordinates:** Contains station latitudes and longitudes, enabling spatial graph edge construction (Haversine metric).
+* **Himalayan Regional Dataset** (`dataset/HimData-2.csv`):
+  - **Scale & Shape:** 773 records, 36 columns (149 earthquake events, 235 stations).
+  - **Primary Purpose:** Target dataset for regional transfer learning.
+  - **Key Fields:** `RSN`, `EQID`, `Station_Code`, `Magnitude`, `Fault_Mechanisc`, `depth`, `Joyner_Boore_Rjb`, `Soil_site_class` (A to E), `PGA`, and spectral periods (`T0.010S` to `T5.000S`).
+  - **Note:** Lacks station latitude/longitude coordinates (only station codes).
+* **India Residuals Dataset** (`dataset/India_ResP.csv`):
+  - **Scale & Shape:** 588 records, 102 columns (113 earthquake events, 204 stations).
+  - **Key Fields:** `EvID`, `Stcode`, `M`, `RJB`, `Repi`, `Vs30Sc`, `FM_Type`, `PGA`, `PGV`, spectral accelerations `D_T0.01` to `D_T...`.
+
+### 2. GNN Graph Formulation & Screening Instructions (Reference: `others/gnn/GNN.ipynb`)
+For GNN modeling, tabular event-station data is converted into spatial graphs:
+* **Graph Entity:** One graph = One earthquake event (`EQID`).
+* **Nodes:** Recording stations that captured that specific event.
+* **Node Features (8D):** `[Rjb, log_Rjb, Vs30, log_Vs30, Mw, fault_SS, fault_RS, fault_NM]` ($R_{jb}$ clipped at 0.01 to prevent $\ln(0)$).
+* **Spatial Edges:** Constructed using K-Nearest Neighbors ($k=4$) on station coordinates (`Station Latitude`, `Station Longitude`) with the spherical Haversine metric.
+* **Edge Attributes (3D):** `[ΔRjb, ΔVs30, D_haversine_km]` (undirected graph, mean-reduced).
+* **Target Variables:** Natural log $\ln(\text{PSA})$ across periods (`[N, NUM_PERIODS]`) and $\ln(\text{PGA})$ (`[N, 1]`). *Important:* The GNN uses natural log ($\ln$), whereas older TabNet models used $\log_{10}$.
+* **Event-Level Filtering:** Only earthquake events with $\ge 4$ valid recording stations are retained (screens down to 269 graphs and 15,264 total station node recordings).
+* **Event-Based Data Splitting:** Graph splits must be performed at the **event level** (e.g. 70% train / 15% val / 15% test on unique graphs), NEVER at the station node level, to prevent intra-event spatial data leakage.
+
+### 3. How to Inspect & Explore the Datasets
+When writing code or exploring:
+* **Always use fast Excel reading:** For the ~44 MB NGA-West2 file, use `pd.read_excel(path, engine='calamine')` (orders of magnitude faster than standard `openpyxl`).
+* **Check missing/sentinel values:** Raw earthquake flatfiles contain sentinel values like `-999` for missing depths, fault mechanisms, or spectral periods. Always screen out `-999` and non-positive targets before log transforms.
+* **Inspect Event Station Distribution:** Run `df.groupby('EQID').size()` to see station density per event before constructing graph topologies.
+
 
 ## Key Commands
 
@@ -70,23 +110,64 @@ python src/plotting/explain.py
 - **Phase A (GNN):** Build graph construction + spatial convolutions in `src/gnn/` using PyTorch Geometric
 - **Phase B (TabNet from scratch):** Testing and training TabNet again (from start) on the available datasets for improving model.
 
-## Agent Instructions 
-
 ## Agent Guidelines
-- Make sure the codebase is well maintained and follows best practices interms of modularity, readability, documentation, and performance.
-- ALWAYS propose a plan for implementation before starting any task and get approval before proceeding.
-- INCLUDE all the technical details in the implementation plan, including any dependencies, libraries, or frameworks that will be used. You can also include important code snippets or pseudocode to illustrate your approach.
-- Every time a task is completed, ensure that the code is properly tested with unit tests and integration tests.
-- NEVER create test or debug related files in root directory. All test files should be placed in the tests/ directory.
-- NEVER push code to git independently without my permission. Only push code to git after getting approval from me.
-- After every task, UPDATE the documentation to reflect any changes made to the codebase.
-- Provide high-level documentation and detailed explanations (including in-depth details) separately in the docs/ in a very modular way.
-- Provide references to code snippets in the documentation wherever necessary.
-- Also include conceptual explanations in the documentation to help understand the codebase better.
-- NEVER assume anything and always ask for clarifications if any requirements or details are unclear.
-- ALWAYS use best practices for code quality, including but not limited to code reviews, static analysis, and adherence to coding standards.
-- USE coding examples wherever necessary to explain the concepts in a simple way.
-- If you lack priviliges to perform any task, inform the user and provide a detailed explanation of the steps the user to perform to complete the task.
-- When asked to debug or solve any issue related to simulation and incase you need to run the simulation run it headlessly and use the output logs for further analysis. Do not run any simulation in GUI mode unless neccessary. But at the same time u need to make sure things are working perfectly for simulation as well.
-- NEVER install unecessary packages or libraries in the system without permission. If by any chance you have installed it then ask user if it shall be removed and follow up accordingly. 
+## Agent Guidelines
 
+### Code Quality & Maintenance
+- Ensure the codebase is well-maintained and follows best practices in terms of modularity, readability, documentation, and performance.
+- Always use best practices for code quality, including but not limited to:
+    - Code reviews before merging changes
+    - Static analysis tools for linting and type checking
+    - Adherence to established coding standards and conventions
+- Use coding examples wherever necessary to explain concepts in a simple and understandable way.
+
+### Planning & Implementation Process
+- **Before starting any task:** Always propose a detailed implementation plan and obtain explicit approval before proceeding.
+- **Implementation plan must include:**
+    - Clear description of the task objectives and scope
+    - All technical details (algorithms, data structures, design patterns)
+    - Complete list of dependencies, libraries, and frameworks that will be used
+    - Important code snippets or pseudocode to illustrate the approach
+    - Estimated timeline and potential risks or challenges
+
+### Testing & Quality Assurance
+- After completing any task, ensure the code is properly tested with:
+    - Unit tests for individual components and functions
+    - Integration tests to verify interactions between modules
+    - All tests should pass before considering a task complete
+- **Important:** Never create test or debug related files in the root directory. All test files must be placed in the `tests/` directory with appropriate subdirectories matching the source structure.
+
+### Version Control & Deployment
+- **Never push code to git independently.** Only push code to git after obtaining explicit approval from the user.
+- Wait for user confirmation at each milestone before committing changes to the repository.
+
+### Documentation Standards
+- After each completed task, update the documentation to reflect all changes made to the codebase.
+- Provide documentation in a modular way:
+    - High-level documentation explaining overall concepts and workflows
+    - Detailed explanations with in-depth technical details
+    - All documentation should be placed in the `docs/` directory with clear organization
+    - Explanatory docs and work logs shall be maintained separately in modular way.
+- Always include references to relevant code snippets in the documentation.
+- Provide both conceptual explanations and practical examples to help users understand the codebase better. Provide clear explanations such that even a new developer can understand the codebase and its functionality.
+- I have created separate directories for GNN and TabNet documentation in the `docs/` folder. This is where we will maintain all the relevant documentation for these components.
+
+### Communication & Clarification
+- Never assume anything about requirements or implementation details.
+- Always ask for clarifications if any requirements, specifications, or details are unclear.
+- Request explicit approval before making architectural decisions or significant changes.
+
+### Dependency Management
+- Never install unnecessary packages or libraries in the system without explicit user permission.
+- If you have installed packages without prior permission, immediately inform the user with:
+    - A list of packages that were installed
+    - Reasons why they were needed
+    - A request for permission to keep or remove them
+- Follow up accordingly based on user feedback.
+
+### Privilege & Capability Limitations
+- If you lack the necessary privileges to perform any task, inform the user immediately.
+- Provide a detailed explanation of:
+    - What task requires elevated privileges
+    - Why those privileges are needed
+    - Step-by-step instructions for the user to complete the task manually
