@@ -1,21 +1,33 @@
-"""
-Attenuation curves and parametric distance-decay plots for Seismic GNN.
-Reference: Cell 14 & Cell 15 of others/gnn/GNN.ipynb.
-"""
-
+import re
 from typing import Dict, List, Optional, Tuple, Union
 
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 
 
-MW_BINS = [(4.0, 5.0), (5.0, 6.0), (6.0, 7.0), (7.0, 8.0)]
-MW_COLORS = ["#58A6D6", "#F0B44C", "#38B48B", "#D58AB7"]
-CURVE_MW = [4.5, 5.5, 6.5, 7.5]
-CURVE_COLORS = ["#262626", "#E66101", "#4DAF4A", "#CC79A7"]
+# Default magnitude bins and colors matching reference style (others/attenuation_ref.jpeg)
+MW_SCATTER_BINS = [
+    {"label": r"Recorded (5 < $M_w \leq$ 6)", "lo": 5.0, "hi": 6.0, "color": "#6baed6"},
+    {"label": r"Recorded (6 < $M_w \leq$ 7)", "lo": 6.0, "hi": 7.0, "color": "#fdae6b"},
+    {"label": r"Recorded (7 < $M_w \leq$ 8)", "lo": 7.0, "hi": 8.0, "color": "#d94747"},
+]
+
+CURVE_SPECS = [
+    {"mw": 5.5, "label": r"Predicted Median $M_w$ = 5.5", "color": "#1f4e79", "lw": 2.0},
+    {"mw": 6.5, "label": r"Predicted Median $M_w$ = 6.5", "color": "#c05621", "lw": 2.2},
+    {"mw": 7.5, "label": r"Predicted Median $M_w$ = 7.5", "color": "#8b1e1e", "lw": 2.2},
+]
+
+# Standard 3-bin site condition stratification
+VS30_BINS = [
+    {"title": r"$\mathbf{V_{s30} < 360\ m/s}$", "mask_fn": lambda df: df["Vs30"] < 360.0, "eval_vs30": 270.0},
+    {"title": r"$\mathbf{360 < V_{s30} < 700\ m/s}$", "mask_fn": lambda df: (df["Vs30"] >= 360.0) & (df["Vs30"] <= 700.0), "eval_vs30": 480.0},
+    {"title": r"$\mathbf{V_{s30} > 700\ m/s}$", "mask_fn": lambda df: df["Vs30"] > 700.0, "eval_vs30": 760.0},
+]
 
 
 def _predict_synthetic_grid(
@@ -26,15 +38,14 @@ def _predict_synthetic_grid(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Evaluates model on synthetic [N, 8] feature matrix using self-loop topology.
-    Returns:
-        psa_linear: [N, num_periods]
-        pga_linear: [N, 1]
+    Uses representative network edge attributes (e_mean) so edge MLPs receive
+    zero-mean normalized inputs consistent with training and PINN calibration.
     """
     if device is None:
         try:
             device = next(model.parameters()).device
         except (StopIteration, AttributeError):
-            device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     model.eval()
     model = model.to(device)
@@ -42,17 +53,22 @@ def _predict_synthetic_grid(
     N = feats.shape[0]
     x = torch.tensor(feats, dtype=torch.float32, device=device)
     edge_index = torch.tensor([list(range(N)), list(range(N))], dtype=torch.long, device=device)
-    ea = torch.zeros(N, 3, device=device)
 
-    y_mean = norm_stats['y_mean'].to(device)
-    y_std = norm_stats['y_std'].to(device)
-    y_pga_mean = norm_stats['y_pga_mean'].to(device)
-    y_pga_std = norm_stats['y_pga_std'].to(device)
+    # Use dataset mean edge attributes to represent realistic station network baseline
+    if "e_mean" in norm_stats:
+        ea = norm_stats["e_mean"].to(device).unsqueeze(0).expand(N, -1)
+    else:
+        ea = torch.zeros(N, 3, device=device)
+
+    y_mean = norm_stats["y_mean"].to(device)
+    y_std = norm_stats["y_std"].to(device)
+    y_pga_mean = norm_stats["y_pga_mean"].to(device)
+    y_pga_std = norm_stats["y_pga_std"].to(device)
 
     with torch.no_grad():
         out_psa, out_pga = model(x, edge_index, ea)
         psa_log = (out_psa * y_std) + y_mean
-        pga_log = (out_pga * y_pga_std) + y_pga_mean
+        pga_log = (out_pga.squeeze(-1) * y_pga_std) + y_pga_mean
 
         psa_lin = torch.exp(psa_log).cpu().numpy()
         pga_lin = torch.exp(pga_log).cpu().numpy()
@@ -66,101 +82,132 @@ def plot_attenuation_psa(
     norm_stats: Dict[str, torch.Tensor],
     period_cols: List[str],
     target_periods: Optional[List[float]] = None,
-    vs30_fixed: float = 760.0,
-    fault_type: str = 'SS',
-    rjb_min: float = 0.1,
-    rjb_max: float = 300.0,
+    vs30_fixed: Optional[float] = None,
+    fault_type: str = "SS",
+    rjb_min: float = 10.0,
+    rjb_max: float = 200.0,
     n_points: int = 100,
-    figsize: Tuple[int, int] = (14, 10),
+    figsize: Optional[Tuple[int, int]] = None,
     save_path: Optional[str] = None,
+    **kwargs,
 ) -> plt.Figure:
     """
-    Plots parametric attenuation curves (PSA vs Rjb) for selected spectral periods
-    with empirical data scatter binned by magnitude.
+    Plots site-stratified parametric attenuation curves (PSA vs Rjb) across spectral periods
+    and Vs30 site classes, formatted to match reference seismological benchmarks (others/attenuation_ref.jpeg).
+
+    Layout:
+        Rows = Spectral Periods (e.g., T = 0.01s, 0.10s, 0.50s, 1.00s)
+        Columns = Site Classes (Vs30 < 360 m/s, 360 < Vs30 < 700 m/s, Vs30 > 700 m/s)
     """
     if target_periods is None:
-        target_periods = [0.01, 0.2, 1.0, 3.0]
+        target_periods = [0.01, 0.10, 0.50, 1.00]
 
-    # Map target periods to closest available period columns
+    n_rows = len(target_periods)
+    n_cols = len(VS30_BINS)
+    if figsize is None:
+        figsize = (13, max(8, 3.4 * n_rows))
+
+    # Parse period floats from column names (e.g. 'T0.010S' -> 0.010)
     period_floats = []
     for c in period_cols:
-        val = float(c.replace('T', '').replace('S', ''))
-        period_floats.append(val)
+        m = re.search(r"T([\d.]+)S", c)
+        period_floats.append(float(m.group(1)) if m else float(c))
     period_floats = np.array(period_floats)
 
-    matched_indices = []
-    for tp in target_periods:
-        idx = np.argmin(np.abs(period_floats - tp))
-        matched_indices.append(idx)
-
+    matched_indices = [np.argmin(np.abs(period_floats - tp)) for tp in target_periods]
     rjb_sweep = np.geomspace(rjb_min, rjb_max, n_points)
-    ss_val = 1.0 if fault_type == 'SS' else 0.0
-    rs_val = 1.0 if fault_type == 'RS' else 0.0
-    nm_val = 1.0 if fault_type == 'NM' else 0.0
 
-    fig, axes = plt.subplots(2, 2, figsize=figsize)
-    axes = axes.flatten()
+    ss_val = 1.0 if fault_type == "SS" else 0.0
+    rs_val = 1.0 if fault_type == "RS" else 0.0
+    nm_val = 1.0 if fault_type == "NM" else 0.0
 
-    for ax_idx, (tp, p_idx) in enumerate(zip(target_periods, matched_indices)):
-        ax = axes[ax_idx]
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=figsize, sharex=True, sharey=True)
+    if n_rows == 1:
+        axes = np.expand_dims(axes, 0)
+
+    for row_idx, (tp, p_idx) in enumerate(zip(target_periods, matched_indices)):
         col_name = period_cols[p_idx]
         act_p = period_floats[p_idx]
 
-        # 1. Plot empirical data scatter binned by magnitude
-        for (mw_lo, mw_hi), color in zip(MW_BINS, MW_COLORS):
-            mask = (
-                (df_data['Mw'] >= mw_lo) &
-                (df_data['Mw'] < mw_hi) &
-                (df_data['Rjb'] <= rjb_max) &
-                (df_data[col_name] > 0)
-            )
-            ax.scatter(
-                df_data.loc[mask, 'Rjb'],
-                df_data.loc[mask, col_name],
-                color=color,
-                alpha=0.35,
-                s=12,
-                label=f"{mw_lo:.0f} ≤ Mw < {mw_hi:.0f}",
-            )
+        for col_idx, v_info in enumerate(VS30_BINS):
+            ax = axes[row_idx, col_idx]
+            v_mask = v_info["mask_fn"](df_data)
+            eval_vs30 = v_info["eval_vs30"]
 
-        # 2. Plot model attenuation curves for discrete Mw values
-        for mw_val, c_color in zip(CURVE_MW, CURVE_COLORS):
-            feats = []
-            for r in rjb_sweep:
-                r_clamped = max(r, 0.01)
-                feats.append([
-                    r_clamped, np.log(r_clamped),
-                    vs30_fixed, np.log(vs30_fixed),
-                    mw_val, ss_val, rs_val, nm_val
-                ])
-            feats = np.array(feats, dtype=np.float32)
-            psa_lin, _ = _predict_synthetic_grid(model, feats, norm_stats)
+            # 1. Scatter recorded empirical data within this Vs30 site class binned by Mw
+            for m_info in MW_SCATTER_BINS:
+                m_mask = (
+                    (df_data["Mw"] > m_info["lo"]) &
+                    (df_data["Mw"] <= m_info["hi"]) &
+                    v_mask &
+                    (df_data[col_name] > 0)
+                )
+                sub = df_data[m_mask]
+                ax.scatter(
+                    sub["Rjb"], sub[col_name],
+                    s=12,
+                    facecolors="none",
+                    edgecolors=m_info["color"],
+                    linewidths=0.7,
+                    alpha=0.55,
+                    zorder=2,
+                )
 
-            ax.plot(
-                rjb_sweep,
-                psa_lin[:, p_idx],
-                color=c_color,
-                linewidth=2.2,
-                label=f"Mw {mw_val:.1f}",
-            )
+            # 2. Plot model attenuation curves for this specific Vs30 condition
+            for c_info in CURVE_SPECS:
+                mw_val = c_info["mw"]
+                feats = []
+                for r in rjb_sweep:
+                    r_clamped = max(r, 0.01)
+                    feats.append([
+                        r_clamped, np.log(r_clamped),
+                        eval_vs30, np.log(eval_vs30),
+                        mw_val, ss_val, rs_val, nm_val
+                    ])
+                feats = np.array(feats, dtype=np.float32)
+                psa_lin, _ = _predict_synthetic_grid(model, feats, norm_stats)
 
-        ax.set_xscale('log')
-        ax.set_yscale('log')
-        ax.set_xlim(rjb_min, rjb_max)
-        ax.set_title(f"T = {act_p:.3f}s (Vs30 = {vs30_fixed:.0f} m/s, {fault_type})", fontweight='bold', fontsize=12)
-        ax.set_xlabel("Joyner-Boore Distance Rjb (km)", fontsize=11)
-        ax.set_ylabel("PSA (g)", fontsize=11)
-        ax.grid(True, which='both', linestyle='--', alpha=0.4)
+                ax.plot(
+                    rjb_sweep,
+                    psa_lin[:, p_idx],
+                    color=c_info["color"],
+                    linewidth=c_info["lw"],
+                    zorder=3,
+                )
 
-        if ax_idx == 0:
-            # Consolidate legend
-            handles, labels = ax.get_legend_handles_labels()
-            by_label = dict(zip(labels, handles))
-            ax.legend(by_label.values(), by_label.keys(), loc='lower left', fontsize=9, framealpha=0.85)
+            ax.set_xscale("log")
+            ax.set_yscale("log")
+            ax.set_xlim(rjb_min, rjb_max)
+            ax.set_ylim(1e-6, 1e1)
+            ax.grid(True, which="both", linestyle="-", linewidth=0.4, color="#e5e7eb")
 
-    plt.tight_layout()
+            # Column title on top row
+            if row_idx == 0:
+                ax.set_title(v_info["title"], fontsize=12, pad=10)
+
+            # Row label on leftmost column
+            if col_idx == 0:
+                ax.set_ylabel(f"T = {act_p:.2f} s", fontsize=11, fontweight="bold")
+
+    # Common X and Y super-labels
+    fig.text(0.5, 0.05, r"$\mathbf{Distance,\ R_{JB}\ (km)}$", ha="center", fontsize=13)
+    fig.text(0.04, 0.52, r"$\mathbf{Intensity\ Measure\ (g)}$", va="center", rotation="vertical", fontsize=13)
+
+    # Unified bottom legend matching reference layout
+    legend_elements = [
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="none", markeredgecolor="#6baed6", markeredgewidth=1.0, markersize=7, label=r"Recorded (5 < $M_w \leq$ 6)"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="none", markeredgecolor="#d94747", markeredgewidth=1.0, markersize=7, label=r"Recorded (7 < $M_w \leq$ 8)"),
+        Line2D([0], [0], color="#c05621", lw=2.2, label=r"Predicted Median $M_w$ = 6.5"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="none", markeredgecolor="#fdae6b", markeredgewidth=1.0, markersize=7, label=r"Recorded (6 < $M_w \leq$ 7)"),
+        Line2D([0], [0], color="#1f4e79", lw=2.0, label=r"Predicted Median $M_w$ = 5.5"),
+        Line2D([0], [0], color="#8b1e1e", lw=2.2, label=r"Predicted Median $M_w$ = 7.5"),
+    ]
+
+    fig.legend(handles=legend_elements, loc="lower center", bbox_to_anchor=(0.5, 0.005), ncol=3, frameon=False, fontsize=11)
+
+    plt.subplots_adjust(left=0.10, right=0.97, top=0.96, bottom=0.09, hspace=0.10, wspace=0.08)
     if save_path:
-        fig.savefig(save_path, dpi=300, bbox_inches='tight')
+        fig.savefig(save_path, dpi=300, bbox_inches="tight")
     return fig
 
 
@@ -168,77 +215,102 @@ def plot_attenuation_pga(
     model: nn.Module,
     df_data: pd.DataFrame,
     norm_stats: Dict[str, torch.Tensor],
-    vs30_fixed: float = 760.0,
-    fault_type: str = 'SS',
-    rjb_min: float = 0.1,
-    rjb_max: float = 300.0,
+    vs30_fixed: Optional[float] = None,
+    fault_type: str = "SS",
+    rjb_min: float = 10.0,
+    rjb_max: float = 200.0,
     n_points: int = 100,
-    figsize: Tuple[int, int] = (8, 6),
+    figsize: Tuple[int, int] = (13, 5.2),
     save_path: Optional[str] = None,
+    **kwargs,
 ) -> plt.Figure:
     """
-    Plots parametric attenuation curves (PGA vs Rjb) across magnitudes
-    with empirical data scatter.
+    Plots site-stratified parametric attenuation curves for Peak Ground Acceleration (PGA vs Rjb)
+    across the 3 standard Vs30 site classes matching reference style (others/attenuation_ref.jpeg).
     """
+    n_cols = len(VS30_BINS)
     rjb_sweep = np.geomspace(rjb_min, rjb_max, n_points)
-    ss_val = 1.0 if fault_type == 'SS' else 0.0
-    rs_val = 1.0 if fault_type == 'RS' else 0.0
-    nm_val = 1.0 if fault_type == 'NM' else 0.0
 
-    fig, ax = plt.subplots(figsize=figsize)
+    ss_val = 1.0 if fault_type == "SS" else 0.0
+    rs_val = 1.0 if fault_type == "RS" else 0.0
+    nm_val = 1.0 if fault_type == "NM" else 0.0
 
-    # 1. Empirical data scatter
-    pga_col = 'PGA (g)' if 'PGA (g)' in df_data.columns else 'pga_true'
-    for (mw_lo, mw_hi), color in zip(MW_BINS, MW_COLORS):
-        mask = (
-            (df_data['Mw'] >= mw_lo) &
-            (df_data['Mw'] < mw_hi) &
-            (df_data['Rjb'] <= rjb_max) &
-            (df_data[pga_col] > 0)
-        )
-        ax.scatter(
-            df_data.loc[mask, 'Rjb'],
-            df_data.loc[mask, pga_col],
-            color=color,
-            alpha=0.35,
-            s=14,
-            label=f"{mw_lo:.0f} ≤ Mw < {mw_hi:.0f}",
-        )
+    pga_col = "PGA (g)" if "PGA (g)" in df_data.columns else "pga_true"
 
-    # 2. Predicted curves
-    for mw_val, c_color in zip(CURVE_MW, CURVE_COLORS):
-        feats = []
-        for r in rjb_sweep:
-            r_clamped = max(r, 0.01)
-            feats.append([
-                r_clamped, np.log(r_clamped),
-                vs30_fixed, np.log(vs30_fixed),
-                mw_val, ss_val, rs_val, nm_val
+    fig, axes = plt.subplots(1, n_cols, figsize=figsize, sharex=True, sharey=True)
+
+    for col_idx, v_info in enumerate(VS30_BINS):
+        ax = axes[col_idx]
+        v_mask = v_info["mask_fn"](df_data)
+        eval_vs30 = v_info["eval_vs30"]
+
+        # 1. Scatter recorded empirical data within this Vs30 site class
+        for m_info in MW_SCATTER_BINS:
+            m_mask = (
+                (df_data["Mw"] > m_info["lo"]) &
+                (df_data["Mw"] <= m_info["hi"]) &
+                v_mask &
+                (df_data[pga_col] > 0)
+            )
+            sub = df_data[m_mask]
+            ax.scatter(
+                sub["Rjb"], sub[pga_col],
+                s=12,
+                facecolors="none",
+                edgecolors=m_info["color"],
+                linewidths=0.7,
+                alpha=0.55,
+                zorder=2,
+            )
+
+        # 2. Predicted parametric curves for standard magnitudes Mw = [5.5, 6.5, 7.5]
+        for c_info in CURVE_SPECS:
+            mw_val = c_info["mw"]
+            x_syn = np.column_stack([
+                rjb_sweep,
+                np.log(rjb_sweep),
+                np.full_like(rjb_sweep, eval_vs30),
+                np.full_like(rjb_sweep, np.log(eval_vs30)),
+                np.full_like(rjb_sweep, mw_val),
+                np.full_like(rjb_sweep, ss_val),
+                np.full_like(rjb_sweep, rs_val),
+                np.full_like(rjb_sweep, nm_val),
             ])
-        feats = np.array(feats, dtype=np.float32)
-        _, pga_lin = _predict_synthetic_grid(model, feats, norm_stats)
 
-        ax.plot(
-            rjb_sweep,
-            pga_lin[:, 0],
-            color=c_color,
-            linewidth=2.2,
-            label=f"Mw {mw_val:.1f}",
-        )
+            _, pga_lin = _predict_synthetic_grid(model, x_syn, norm_stats)
+            ax.plot(
+                rjb_sweep,
+                pga_lin,
+                color=c_info["color"],
+                linewidth=c_info["lw"],
+                zorder=3,
+            )
 
-    ax.set_xscale('log')
-    ax.set_yscale('log')
-    ax.set_xlim(rjb_min, rjb_max)
-    ax.set_title(f"PGA Attenuation (Vs30 = {vs30_fixed:.0f} m/s, {fault_type})", fontweight='bold', fontsize=13)
-    ax.set_xlabel("Joyner-Boore Distance Rjb (km)", fontsize=12)
-    ax.set_ylabel("PGA (g)", fontsize=12)
-    ax.grid(True, which='both', linestyle='--', alpha=0.4)
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlim(rjb_min, rjb_max)
+        ax.set_ylim(1e-6, 1e1)
+        ax.grid(True, which="both", linestyle="-", linewidth=0.4, color="#e5e7eb")
+        ax.set_title(v_info["title"], fontsize=12, pad=10)
 
-    handles, labels = ax.get_legend_handles_labels()
-    by_label = dict(zip(labels, handles))
-    ax.legend(by_label.values(), by_label.keys(), loc='lower left', fontsize=10, framealpha=0.9)
+        if col_idx == 0:
+            ax.set_ylabel(r"$\mathbf{PGA\ (g)}$", fontsize=12)
 
-    plt.tight_layout()
+    fig.text(0.5, 0.12, r"$\mathbf{Distance,\ R_{JB}\ (km)}$", ha="center", fontsize=12)
+    fig.text(0.025, 0.58, r"$\mathbf{Intensity\ Measure\ (g)}$", va="center", rotation="vertical", fontsize=12)
+
+    legend_elements = [
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="none", markeredgecolor="#6baed6", markeredgewidth=1.0, markersize=7, label=r"Recorded (5 < $M_w \leq$ 6)"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="none", markeredgecolor="#d94747", markeredgewidth=1.0, markersize=7, label=r"Recorded (7 < $M_w \leq$ 8)"),
+        Line2D([0], [0], color="#c05621", lw=2.2, label=r"Predicted Median $M_w$ = 6.5"),
+        Line2D([0], [0], marker="o", color="w", markerfacecolor="none", markeredgecolor="#fdae6b", markeredgewidth=1.0, markersize=7, label=r"Recorded (6 < $M_w \leq$ 7)"),
+        Line2D([0], [0], color="#1f4e79", lw=2.0, label=r"Predicted Median $M_w$ = 5.5"),
+        Line2D([0], [0], color="#8b1e1e", lw=2.2, label=r"Predicted Median $M_w$ = 7.5"),
+    ]
+
+    fig.legend(handles=legend_elements, loc="lower center", bbox_to_anchor=(0.5, -0.01), ncol=3, frameon=False, fontsize=10.5)
+
+    plt.subplots_adjust(left=0.12, right=0.97, top=0.90, bottom=0.25, wspace=0.08)
     if save_path:
-        fig.savefig(save_path, dpi=300, bbox_inches='tight')
+        fig.savefig(save_path, dpi=300, bbox_inches="tight")
     return fig

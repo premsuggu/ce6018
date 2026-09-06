@@ -31,3 +31,34 @@
 * Refactor `src/plotting/` to provide clean, decoupled visualizers for GNN outputs.
 * Build `gnn_nga.ipynb` master notebook in the root workspace.
 * Request user permission for installing `torch_geometric` to execute full integration testing and notebook training.
+
+---
+
+## Milestone: Attenuation Curve Plotting Bug Diagnosis & Reference Standard Implementation
+
+### Date: 2026-09-06
+
+### Objectives Completed:
+1. **Diagnosis of Attenuation Curve Underprediction Illusion:**
+   * Proved that the Seismic GNN model was **not underfitting** ($R^2 = 0.895$ for PSA, $0.835$ for PGA, ln-scale bias $-0.0128$).
+   * Uncovered root causes:
+     - Parametric curves evaluated at stiff rock ($V_{s30} = 760\text{ m/s}$) whereas $96.6\%$ of empirical recordings for $M_w \in [7, 8)$ are on soil (median $V_{s30} \approx 375\text{ m/s}$).
+     - Model evaluated with `fault_SS = 1` while $43.2\%$ of records are Reverse faulting events with higher stress drops and hanging-wall amplification.
+     - Synthetic probe evaluation set edge attributes `ea = 0`, mapping to $-0.8$ standard deviations below dataset baseline instead of zero-mean normalized inputs (`e_mean`).
+   * Proved model-data consistency: when evaluated at median soil ($V_{s30} = 375\text{ m/s}$), GNN prediction ($0.1597\text{ g}$) matches empirical data median ($0.1601\text{ g}$) within $0.0004\text{ g}$.
+2. **Implementation of Reference-Style 3-Column Attenuation Plots:**
+   * Rewrote [`src/plotting/attenuation.py`](../../src/plotting/attenuation.py) to match [`others/attenuation_ref.jpeg`](../../others/attenuation_ref.jpeg):
+     - Stratified by 3 site classes ($V_{s30} < 360$, $360\text{--}700$, $> 700\text{ m/s}$) evaluated at $270$, $480$, and $760\text{ m/s}$.
+     - 4 spectral period rows ($T = 0.01\text{s}, 0.10\text{s}, 0.50\text{s}, 1.00\text{s}$) for PSA and a 3-panel layout for PGA.
+     - Open circle markers binned by $M_w \in (5, 6], (6, 7], (7, 8]$ and median curves for $M_w = 5.5, 6.5, 7.5$.
+     - Used `e_mean` baseline for realistic synthetic network response.
+3. **Reference Notebook Bug Annotation:**
+   * Added prominent explanatory comment banners to Cells 14 and 15 of [`others/gnn/GNN.ipynb`](../../others/gnn/GNN.ipynb) documenting the plotting bug without modifying executable code.
+4. **Notebook & Artifact Regeneration:**
+   * Updated Cell 10 in [`gnn_nga.ipynb`](../../gnn_nga.ipynb).
+   * Regenerated and verified official figures:
+     - [`results/plots/gnn/04_attenuation_psa.png`](../../results/plots/gnn/04_attenuation_psa.png)
+     - [`results/plots/gnn/05_attenuation_pga.png`](../../results/plots/gnn/05_attenuation_pga.png)
+5. **Quality Assurance:**
+   * Ran full pytest suite: 13/13 tests passed.
+
