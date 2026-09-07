@@ -13,6 +13,7 @@ __all__ = [
     "create_dataloaders",
     "SeismicGNN",
     "SeismicGNN_3Layer",
+    "load_seismic_gnn",
     "DualMSELoss",
     "PhysicsPINNLoss",
     "EarlyStopping",
@@ -32,7 +33,7 @@ def __getattr__(name: str):
     ]:
         from . import dataset
         return getattr(dataset, name)
-    elif name in ["SeismicGNN", "SeismicGNN_3Layer"]:
+    elif name in ["SeismicGNN", "SeismicGNN_3Layer", "load_seismic_gnn"]:
         from . import model
         return getattr(model, name)
     elif name in ["DualMSELoss", "PhysicsPINNLoss"]:

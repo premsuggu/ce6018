@@ -3,7 +3,7 @@ Seismic Graph Neural Network (GNN) model architectures.
 Exact implementation from others/gnn/GNN.ipynb.
 """
 
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, Union
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -180,3 +180,63 @@ class SeismicGNN_3Layer(nn.Module):
         psa_pred = self.readout_psa(out)
         pga_pred = self.readout_pga(out)
         return psa_pred, pga_pred
+
+
+def load_seismic_gnn(
+    checkpoint_path: str,
+    device: Optional[Union[str, torch.device]] = None,
+    hidden1: int = 256,
+    hidden2: int = 128,
+) -> Tuple[SeismicGNN, Dict[str, torch.Tensor], Dict[str, Any]]:
+    """
+    Loads a pre-trained SeismicGNN model and normalization stats from a checkpoint file.
+
+    Parameters:
+        checkpoint_path: Path to the .pt checkpoint file.
+        device: Target torch device (defaults to CUDA if available, else CPU).
+        hidden1: Size of first hidden convolution layer (default: 256).
+        hidden2: Size of second hidden convolution layer (default: 128).
+
+    Returns:
+        model: Evaluated SeismicGNN model with loaded weights.
+        norm_stats: Dictionary containing normalization tensors.
+        ckpt: Full checkpoint dictionary (including metadata, history, etc.).
+    """
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(device)
+
+    ckpt = torch.load(checkpoint_path, map_location=device)
+    num_periods = ckpt.get("NUM_PERIODS", 106)
+    aggr_op = ckpt.get("aggr_op", "mean")
+
+    norm_stats = {
+        "x_mean": ckpt["x_mean"].to(device),
+        "x_std": ckpt["x_std"].to(device),
+        "e_mean": ckpt["e_mean"].to(device),
+        "e_std": ckpt["e_std"].to(device),
+        "y_mean": ckpt["y_mean"].to(device),
+        "y_std": ckpt["y_std"].to(device),
+        "y_pga_mean": ckpt["y_pga_mean"].to(device),
+        "y_pga_std": ckpt["y_pga_std"].to(device),
+    }
+
+    model = SeismicGNN(
+        node_in=8,
+        edge_dim=3,
+        hidden1=hidden1,
+        hidden2=hidden2,
+        num_outputs=num_periods,
+        x_mean=norm_stats["x_mean"],
+        x_std=norm_stats["x_std"],
+        e_mean=norm_stats["e_mean"],
+        e_std=norm_stats["e_std"],
+        aggr_op=aggr_op,
+    ).to(device)
+
+    state_dict = ckpt["model_state"]
+    model.load_state_dict(state_dict)
+    model.eval()
+
+    return model, norm_stats, ckpt

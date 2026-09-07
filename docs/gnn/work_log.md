@@ -62,3 +62,23 @@
 5. **Quality Assurance:**
    * Ran full pytest suite: 13/13 tests passed.
 
+---
+
+## Milestone: Execution Control (`RETRAIN` Flag) & Checkpoint Loader
+
+### Date: 2026-09-07
+
+### Objectives Completed:
+1. **Added `RETRAIN` Control Flag in `gnn_nga.ipynb`:**
+   * Defined `RETRAIN = False` at the top of Cell 1 alongside `MODELS_DIR = "results/models/gnn"` and `CHECKPOINT_PATH`.
+   * Cell 5 checks if a pre-trained model exists at `CHECKPOINT_PATH` and sets `should_train = RETRAIN or (not existing_model_found)`.
+   * When `RETRAIN = False` and `seismic_gnn.pt` exists, model weights are loaded directly into `model` and `ft_model`.
+   * Cells 6 (baseline training) and 7 (PINN fine-tuning) check `should_train` and are skipped when `RETRAIN = False`, displaying the saved loss curve instead.
+   * Cell 8 and subsequent plotting cells (Cells 9–16) run directly with the loaded pre-trained model.
+   * If `RETRAIN = False` but no checkpoint is found (or `RETRAIN = True`), the notebook automatically falls back to retraining from scratch.
+2. **Modular Checkpoint Loader in `src/gnn/model.py`:**
+   * Implemented `load_seismic_gnn(checkpoint_path, device, hidden1, hidden2)` to cleanly load models and normalization buffers with one call.
+   * Exported in `src/gnn/__init__.py`.
+3. **Unit Testing & QA:**
+   * Added `test_load_seismic_gnn` in `tests/gnn/test_model.py`.
+   * Verified all 14 unit tests pass (`python -m pytest tests/ -v`).
