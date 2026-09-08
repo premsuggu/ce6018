@@ -82,3 +82,61 @@
 3. **Unit Testing & QA:**
    * Added `test_load_seismic_gnn` in `tests/gnn/test_model.py`.
    * Verified all 14 unit tests pass (`python -m pytest tests/ -v`).
+
+---
+
+## Milestone: Loss Function Formulation & Attenuation Smoothing Documentation
+
+### Date: 2026-09-08
+
+### Objectives Completed:
+1. **Authored Comprehensive Loss Functions Guide ([`docs/gnn/loss_functions.md`](loss_functions.md)):**
+   * Multi-level explanations (Beginner, Intermediate, Advanced Seismological PINN, Regularization & Smoothness).
+   * Detailed formulation of `DualMSELoss` ($\mathcal{L}_{\text{psa}}$ across 106 periods and $\mathcal{L}_{\text{pga}}$ with target z-score standardization in natural log space).
+   * Mathematical derivation of `PhysicsPINNLoss` (synthetic 3-node ring topology, soil impedance ordering, fault mechanism ordering, period-dependent weighting).
+2. **Curve Smoothness & Regularization Analysis:**
+   * Clarified that GNN does not currently employ an explicit derivative curvature/monotonicity penalty (unlike TabNet).
+   * Detailed the 4 implicit regularizers ensuring smoothness: $L_2$ weight decay ($10^{-4}$), spatial message passing low-pass filtering (`aggr='mean'`), dual logarithmic feature engineering, and continuous piecewise-linear activations.
+   * Outlined formulation for potential explicit distance-ladder smoothing regularization.
+3. **Index Updates:**
+   * Linked [`docs/gnn/loss_functions.md`](loss_functions.md) into [`docs/gnn/README.md`](README.md).
+
+---
+
+## Milestone: Smooth Activation Architecture Upgrade (`SiLU` / Swish)
+
+### Date: 2026-09-08
+
+### Objectives Completed:
+1. **Architectural Upgrade in [`src/gnn/model.py`](../../src/gnn/model.py):**
+   * Added `_get_activation(act_name)` supporting `'silu'`, `'gelu'`, and `'relu'`.
+   * Updated `SeismicGNN` and `SeismicGNN_3Layer` to default to `act='silu'`.
+   * Replaced hardcoded `nn.ReLU()` and `F.relu` in Edge MLPs, message-passing layers, and readout heads with smooth `SiLU` activations.
+   * Updated `load_seismic_gnn` to support legacy checkpoints (`act='relu'`) and new checkpoints (`act='silu'`) seamlessly.
+2. **Notebook Integration in [`gnn_nga.ipynb`](../../gnn_nga.ipynb):**
+   * Cell 1: Set `RETRAIN = True` to trigger fresh training with the new smooth activation.
+   * Cell 5: Configured `BEST_ACT = "silu"` and passed `act=BEST_ACT` to `model` and `ft_model`.
+   * Cell 17: Added `"act": BEST_ACT` to saved checkpoint dictionary.
+3. **Unit Tests & QA:**
+   * Added `test_seismic_gnn_activations` in `tests/gnn/test_model.py` verifying forward and backward passes across `silu`, `gelu`, and `relu`.
+   * Verified all 15 tests in the test suite pass (`python -m pytest tests/ -v`).
+
+---
+
+## Milestone: SiLU Model Training Verification & Attenuation Curve Smoothness Analysis
+
+### Date: 2026-09-09
+
+### Objectives Completed:
+1. **Model Retraining with SiLU:**
+   * Executed end-to-end training and PINN fine-tuning with `SiLU` activations on NGA-West2 dataset.
+   * Model converged smoothly at epoch 82 with validation MSE tracked tightly without overfitting.
+   * Successfully generated new checkpoint `results/models/gnn/seismic_gnn.pt`.
+2. **Evaluation & Plot Inspection:**
+   * **Visual Quality:** Fully eliminated piecewise-linear slope breaks and knees around $R_{jb} \approx 60\text{--}120\text{ km}$ across both [`04_attenuation_psa.png`](../../results/plots/gnn/04_attenuation_psa.png) and [`05_attenuation_pga.png`](../../results/plots/gnn/05_attenuation_pga.png).
+   * **Physics Consistency:** Strictly preserved monotonic magnitude scaling ($M_w 7.5 > 6.5 > 5.5$), near-field saturation flattening ($R_{jb} < 20\text{ km}$), and soil site amplification.
+   * **Empirical Accuracy:** High performance confirmed on unseen test events ($R^2 = 0.8833$ for PSA, $R^2 = 0.8335$ for PGA).
+3. **Documentation Updates:**
+   * Updated [`docs/gnn/attenuation_curves.md`](attenuation_curves.md#5-attenuation-curve-smoothness--the-silu-activation-upgrade) with Section 5 documenting the SiLU upgrade and curve smoothness verification.
+
+

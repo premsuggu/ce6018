@@ -37,4 +37,5 @@ The modular source code in `src/gnn/` is structured as follows:
 1. [Graph Formulation & Screening Guide](graph_formulation.md) — Comprehensive details on Haversine distance, node features, edge attributes, and data screening.
 2. [Model Architecture Guide](model_architecture.md) — In-depth breakdown of `NNConv`, Edge MLPs, skip connections, dual readout heads, and normalization buffers.
 3. [PINN Physics Calibration Guide](pinn_calibration.md) — Details on the 3-node ring topology synthetic probe mechanism, soil amplification, and fault mechanism constraints.
-4. [Work Log](work_log.md) — Chronological log of implementation milestones and test verifications.
+4. [Loss Functions & Regularization Guide](loss_functions.md) — Multi-level explanation of DualMSELoss, PINN physics loss terms, and curve smoothness analysis.
+5. [Work Log](work_log.md) — Chronological log of implementation milestones and test verifications.

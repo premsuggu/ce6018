@@ -10,6 +10,22 @@ import torch.nn.functional as F
 from torch_geometric.nn import NNConv
 
 
+def _get_activation(act_name: str) -> nn.Module:
+    """
+    Returns activation module matching name: 'silu', 'gelu', or 'relu'.
+    SiLU (Swish) is the recommended default for smooth, physically consistent attenuation curves.
+    """
+    name = act_name.lower()
+    if name == "silu":
+        return nn.SiLU()
+    elif name == "gelu":
+        return nn.GELU()
+    elif name == "relu":
+        return nn.ReLU()
+    else:
+        raise ValueError(f"Unsupported activation: '{act_name}'. Supported: 'silu', 'gelu', 'relu'.")
+
+
 class SeismicGNN(nn.Module):
     """
     Edge-Conditioned Graph Neural Network for seismic PSA and PGA prediction.
@@ -31,8 +47,11 @@ class SeismicGNN(nn.Module):
         e_mean: Optional[torch.Tensor] = None,
         e_std: Optional[torch.Tensor] = None,
         aggr_op: str = 'mean',
+        act: str = 'silu',
     ):
         super().__init__()
+        self.act_name = act.lower()
+        self.act = _get_activation(act)
 
         # Normalisation buffers (saved and loaded with model state_dict)
         self.register_buffer('x_mean', x_mean if x_mean is not None else torch.zeros(node_in))
@@ -43,13 +62,13 @@ class SeismicGNN(nn.Module):
         # Edge MLPs: map edge features → per-edge weight matrices
         self.edge_nn1 = nn.Sequential(
             nn.Linear(edge_dim, 32),
-            nn.ReLU(),
+            _get_activation(act),
             nn.Linear(32, node_in * hidden1),
         )
 
         self.edge_nn2 = nn.Sequential(
             nn.Linear(edge_dim, 32),
-            nn.ReLU(),
+            _get_activation(act),
             nn.Linear(32, hidden1 * hidden2),
         )
 
@@ -60,14 +79,14 @@ class SeismicGNN(nn.Module):
         # Readout: node embedding -> PSA predictions for ALL periods
         self.readout_psa = nn.Sequential(
             nn.Linear(hidden2 + node_in, 64),
-            nn.ReLU(),
+            _get_activation(act),
             nn.Linear(64, num_outputs),
         )
 
         # Readout: node embedding → PGA prediction
         self.readout_pga = nn.Sequential(
             nn.Linear(hidden2 + node_in, 32),
-            nn.ReLU(),
+            _get_activation(act),
             nn.Linear(32, 1),
         )
 
@@ -88,8 +107,8 @@ class SeismicGNN(nn.Module):
         e_norm = (edge_attr - self.e_mean) / self.e_std
 
         # Message Passing
-        out = F.relu(self.conv1(x_norm, edge_index, e_norm))
-        out = F.relu(self.conv2(out, edge_index, e_norm))
+        out = self.act(self.conv1(x_norm, edge_index, e_norm))
+        out = self.act(self.conv2(out, edge_index, e_norm))
 
         # Skip connection: concatenate original scaled features
         out = torch.cat([out, x_norm], dim=1)
@@ -119,8 +138,12 @@ class SeismicGNN_3Layer(nn.Module):
         e_mean: Optional[torch.Tensor] = None,
         e_std: Optional[torch.Tensor] = None,
         aggr_op: str = 'mean',
+        act: str = 'silu',
     ):
         super().__init__()
+        self.act_name = act.lower()
+        self.act = _get_activation(act)
+
         self.register_buffer('x_mean', x_mean if x_mean is not None else torch.zeros(node_in))
         self.register_buffer('x_std', x_std if x_std is not None else torch.ones(node_in))
         self.register_buffer('e_mean', e_mean if e_mean is not None else torch.zeros(edge_dim))
@@ -129,7 +152,7 @@ class SeismicGNN_3Layer(nn.Module):
         # Layer 1
         self.edge_nn1 = nn.Sequential(
             nn.Linear(edge_dim, 32),
-            nn.ReLU(),
+            _get_activation(act),
             nn.Linear(32, node_in * hidden1),
         )
         self.conv1 = NNConv(node_in, hidden1, self.edge_nn1, aggr=aggr_op)
@@ -137,7 +160,7 @@ class SeismicGNN_3Layer(nn.Module):
         # Layer 2
         self.edge_nn2 = nn.Sequential(
             nn.Linear(edge_dim, 32),
-            nn.ReLU(),
+            _get_activation(act),
             nn.Linear(32, hidden1 * hidden2),
         )
         self.conv2 = NNConv(hidden1, hidden2, self.edge_nn2, aggr=aggr_op)
@@ -145,7 +168,7 @@ class SeismicGNN_3Layer(nn.Module):
         # Layer 3
         self.edge_nn3 = nn.Sequential(
             nn.Linear(edge_dim, 32),
-            nn.ReLU(),
+            _get_activation(act),
             nn.Linear(32, hidden2 * hidden3),
         )
         self.conv3 = NNConv(hidden2, hidden3, self.edge_nn3, aggr=aggr_op)
@@ -153,13 +176,13 @@ class SeismicGNN_3Layer(nn.Module):
         # Readout
         self.readout_psa = nn.Sequential(
             nn.Linear(hidden3 + node_in, 32),
-            nn.ReLU(),
+            _get_activation(act),
             nn.Linear(32, num_outputs),
         )
 
         self.readout_pga = nn.Sequential(
             nn.Linear(hidden3 + node_in, 16),
-            nn.ReLU(),
+            _get_activation(act),
             nn.Linear(16, 1),
         )
 
@@ -172,9 +195,9 @@ class SeismicGNN_3Layer(nn.Module):
         x_norm = (x - self.x_mean) / self.x_std
         e_norm = (edge_attr - self.e_mean) / self.e_std
 
-        out = F.relu(self.conv1(x_norm, edge_index, e_norm))
-        out = F.relu(self.conv2(out, edge_index, e_norm))
-        out = F.relu(self.conv3(out, edge_index, e_norm))
+        out = self.act(self.conv1(x_norm, edge_index, e_norm))
+        out = self.act(self.conv2(out, edge_index, e_norm))
+        out = self.act(self.conv3(out, edge_index, e_norm))
 
         out = torch.cat([out, x_norm], dim=1)
         psa_pred = self.readout_psa(out)
@@ -187,6 +210,7 @@ def load_seismic_gnn(
     device: Optional[Union[str, torch.device]] = None,
     hidden1: int = 256,
     hidden2: int = 128,
+    act: Optional[str] = None,
 ) -> Tuple[SeismicGNN, Dict[str, torch.Tensor], Dict[str, Any]]:
     """
     Loads a pre-trained SeismicGNN model and normalization stats from a checkpoint file.
@@ -196,6 +220,7 @@ def load_seismic_gnn(
         device: Target torch device (defaults to CUDA if available, else CPU).
         hidden1: Size of first hidden convolution layer (default: 256).
         hidden2: Size of second hidden convolution layer (default: 128).
+        act: Activation function name (defaults to checkpoint's saved activation or 'relu' for legacy models).
 
     Returns:
         model: Evaluated SeismicGNN model with loaded weights.
@@ -210,6 +235,7 @@ def load_seismic_gnn(
     ckpt = torch.load(checkpoint_path, map_location=device)
     num_periods = ckpt.get("NUM_PERIODS", 106)
     aggr_op = ckpt.get("aggr_op", "mean")
+    act_name = act if act is not None else ckpt.get("act", "relu")
 
     norm_stats = {
         "x_mean": ckpt["x_mean"].to(device),
@@ -233,6 +259,7 @@ def load_seismic_gnn(
         e_mean=norm_stats["e_mean"],
         e_std=norm_stats["e_std"],
         aggr_op=aggr_op,
+        act=act_name,
     ).to(device)
 
     state_dict = ckpt["model_state"]

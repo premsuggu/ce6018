@@ -56,5 +56,34 @@ def test_load_seismic_gnn(tmp_path):
 
     loaded_model, norm_stats, ckpt = load_seismic_gnn(str(ckpt_path), device="cpu", hidden1=32, hidden2=16)
     assert isinstance(loaded_model, SeismicGNN)
+    assert loaded_model.act_name == "relu"
     assert "x_mean" in norm_stats
     assert ckpt["NUM_PERIODS"] == num_periods
+
+
+def test_seismic_gnn_activations():
+    pyg = pytest.importorskip("torch_geometric")
+    from src.gnn.model import SeismicGNN
+
+    num_nodes = 6
+    num_periods = 10
+    x = torch.randn(num_nodes, 8, requires_grad=True)
+    edge_index = torch.tensor([[0, 1, 2, 3, 4, 5],
+                               [1, 2, 3, 4, 5, 0]], dtype=torch.long)
+    edge_attr = torch.randn(6, 3)
+
+    for act_name in ["silu", "gelu", "relu"]:
+        model = SeismicGNN(node_in=8, edge_dim=3, hidden1=32, hidden2=16, num_outputs=num_periods, act=act_name)
+        assert model.act_name == act_name
+
+        psa_pred, pga_pred = model(x, edge_index, edge_attr)
+        assert psa_pred.shape == (num_nodes, num_periods)
+        assert pga_pred.shape == (num_nodes, 1)
+
+        # Verify gradient flow is smooth and non-NaN
+        loss = psa_pred.sum() + pga_pred.sum()
+        loss.backward()
+        for p in model.parameters():
+            if p.grad is not None:
+                assert not torch.isnan(p.grad).any()
+                assert not torch.isinf(p.grad).any()

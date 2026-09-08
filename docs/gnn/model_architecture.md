@@ -75,3 +75,9 @@ the readout heads retain direct access to the local site velocity and station di
 ### D. Dual Readout Heads
 * **PSA Readout:** $\mathbb{R}^{136} \rightarrow \mathbb{R}^{64} \rightarrow \mathbb{R}^{\text{NUM\_PERIODS}}$ (106 spectral periods).
 * **PGA Readout:** $\mathbb{R}^{136} \rightarrow \mathbb{R}^{32} \rightarrow \mathbb{R}^1$ (Peak Ground Acceleration).
+
+### E. Smooth Activation Functions (`SiLU` / Swish)
+To ensure continuous, physically realistic attenuation curves without piecewise-linear kinks ("elbows"), `SeismicGNN` uses **`SiLU`** (Sigmoid Linear Unit / Swish, $x \cdot \sigma(x)$) as its default activation across Edge MLPs, convolution outputs, and readout heads.
+* **$C^\infty$ Differentiability:** Eliminates the gradient discontinuities of `ReLU` ($\max(0, x)$).
+* **Configurability:** Controlled via the `act` parameter (`'silu'`, `'gelu'`, `'relu'`).
+* **Backward Compatibility:** `load_seismic_gnn` detects whether checkpoints were saved with `'relu'` or `'silu'`, ensuring existing models load without error.
