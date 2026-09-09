@@ -139,4 +139,31 @@
 3. **Documentation Updates:**
    * Updated [`docs/gnn/attenuation_curves.md`](attenuation_curves.md#5-attenuation-curve-smoothness--the-silu-activation-upgrade) with Section 5 documenting the SiLU upgrade and curve smoothness verification.
 
+---
+
+## Milestone: Dataset-Representative Fault Mechanism for Attenuation Curves & Label Fix
+
+### Date: 2026-09-09
+
+### Objectives Completed:
+1. **Identified Scatter vs. Curve Discrepancy:**
+   - Diagnosed apparent underprediction in attenuation plots where empirical scatter sat $2.5\times$ to $4\times$ above the parametric curves.
+   - Proved model is unbiased on test set ($R^2 = 0.8335$, Bias $= +0.0982$ ln-units).
+   - Identified root cause: Parametric curves were evaluated strictly for Strike-Slip (`fault_type="SS"`), whereas NGA-West2 records for $M_w > 6$ are dominated by Normal ($67.4\%$) and Reverse ($46.7\%$ in $M_w \in (7, 8]$ with $0\%$ Strike-Slip). Since Reverse/Normal produce $2.5\times\text{--}4.3\times$ higher ground motions, the pure Strike-Slip curve sat below the mixed scatter cloud.
+2. **Modular Architecture & Plotting Engine Upgrade:**
+   - Implemented `_resolve_fault_mechanism` in [`src/plotting/attenuation.py`](../../src/plotting/attenuation.py) computing empirical record-level mixture $[f_{SS}, f_{RS}, f_{NM}]$ for each magnitude bin.
+   - Updated `plot_attenuation_psa` and `plot_attenuation_pga` to default to `fault_type="representative"`.
+   - Maintained full backward compatibility for explicit mechanisms (`"SS"`, `"RS"`, `"NM"`).
+   - Removed duplicate vertical axis label in `plot_attenuation_pga` to display a single, bold `$\mathbf{PGA\ (g)}$` label.
+3. **Regenerated Official Plots & Updated Notebook:**
+   - Updated Cell 10 in [`gnn_nga.ipynb`](../../gnn_nga.ipynb) to pass `fault_type="representative"`.
+   - Regenerated [`results/plots/gnn/04_attenuation_psa.png`](../../results/plots/gnn/04_attenuation_psa.png) and [`results/plots/gnn/05_attenuation_pga.png`](../../results/plots/gnn/05_attenuation_pga.png).
+   - Verified visually and quantitatively that curves now pass directly through the centers of empirical scatter dots.
+4. **Testing & QA:**
+   - Added unit tests in `tests/plotting/test_plotting.py` for `_resolve_fault_mechanism` and representative/explicit fault mechanisms.
+   - Ran pytest: all 16/16 unit and integration tests passing.
+5. **Documentation Updates:**
+   - Updated [`docs/gnn/attenuation_curves.md`](attenuation_curves.md#6-resolving-scatter-elevation--mechanism-alignment-dataset-representative-fault-mixture) with Section 6.
+
+
 

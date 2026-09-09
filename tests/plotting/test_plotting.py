@@ -32,6 +32,9 @@ def mock_plot_data():
         'Rjb': [10.0, 25.0, 50.0, 80.0],
         'Vs30': [400.0, 600.0, 760.0, 300.0],
         'PGA (g)': [0.25, 0.15, 0.10, 0.05],
+        'fault_SS': [1.0, 0.0, 0.0, 1.0],
+        'fault_RS': [0.0, 0.0, 1.0, 0.0],
+        'fault_NM': [0.0, 1.0, 0.0, 0.0],
         'Station_Lat': [34.0, 34.5, 35.0, 35.5],
         'Station_Lon': [-118.0, -118.5, -119.0, -119.5],
         'T0.010S': [0.25, 0.15, 0.10, 0.05],
@@ -89,8 +92,28 @@ def test_plot_sigma():
     plt.close(fig)
 
 
+def test_resolve_fault_mechanism(mock_plot_data):
+    from src.plotting.attenuation import _resolve_fault_mechanism
+    df_data, _, _, _ = mock_plot_data
+    
+    # Test representative mechanism calculation
+    ss, rs, nm = _resolve_fault_mechanism('representative', df_data, mw_lo=5.0, mw_hi=6.0)
+    assert np.isclose(ss + rs + nm, 1.0)
+    assert ss == 1.0  # Only Mw=5.5 is in (5, 6] with SS=1.0
+
+    # Test explicit mechanisms
+    assert _resolve_fault_mechanism('SS', df_data) == (1.0, 0.0, 0.0)
+    assert _resolve_fault_mechanism('RS', df_data) == (0.0, 1.0, 0.0)
+    assert _resolve_fault_mechanism('NM', df_data) == (0.0, 0.0, 1.0)
+
+    # Test invalid mechanism
+    with pytest.raises(ValueError):
+        _resolve_fault_mechanism('invalid_type', df_data)
+
+
 def test_plot_attenuation(mock_plot_data):
     df_data, norm_stats, model, periods = mock_plot_data
+    # Test default representative mechanism
     fig_psa = plot_attenuation_psa(model, df_data, norm_stats, periods, target_periods=[0.1, 1.0], n_points=10)
     assert isinstance(fig_psa, plt.Figure)
     plt.close(fig_psa)
@@ -98,6 +121,11 @@ def test_plot_attenuation(mock_plot_data):
     fig_pga = plot_attenuation_pga(model, df_data, norm_stats, n_points=10)
     assert isinstance(fig_pga, plt.Figure)
     plt.close(fig_pga)
+
+    # Test explicit mechanism parameter
+    fig_pga_ss = plot_attenuation_pga(model, df_data, norm_stats, fault_type='SS', n_points=10)
+    assert isinstance(fig_pga_ss, plt.Figure)
+    plt.close(fig_pga_ss)
 
 
 def test_plot_map(mock_plot_data):

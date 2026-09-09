@@ -17,9 +17,9 @@ MW_SCATTER_BINS = [
 ]
 
 CURVE_SPECS = [
-    {"mw": 5.5, "label": r"Predicted Median $M_w$ = 5.5", "color": "#1f4e79", "lw": 2.0},
-    {"mw": 6.5, "label": r"Predicted Median $M_w$ = 6.5", "color": "#c05621", "lw": 2.2},
-    {"mw": 7.5, "label": r"Predicted Median $M_w$ = 7.5", "color": "#8b1e1e", "lw": 2.2},
+    {"mw": 5.5, "label": r"Predicted Median $M_w$ = 5.5", "color": "#1f4e79", "lw": 2.0, "m_lo": 5.0, "m_hi": 6.0},
+    {"mw": 6.5, "label": r"Predicted Median $M_w$ = 6.5", "color": "#c05621", "lw": 2.2, "m_lo": 6.0, "m_hi": 7.0},
+    {"mw": 7.5, "label": r"Predicted Median $M_w$ = 7.5", "color": "#8b1e1e", "lw": 2.2, "m_lo": 7.0, "m_hi": 8.0},
 ]
 
 # Standard 3-bin site condition stratification
@@ -28,6 +28,48 @@ VS30_BINS = [
     {"title": r"$\mathbf{360 < V_{s30} < 700\ m/s}$", "mask_fn": lambda df: (df["Vs30"] >= 360.0) & (df["Vs30"] <= 700.0), "eval_vs30": 480.0},
     {"title": r"$\mathbf{V_{s30} > 700\ m/s}$", "mask_fn": lambda df: df["Vs30"] > 700.0, "eval_vs30": 760.0},
 ]
+
+
+def _resolve_fault_mechanism(
+    fault_type: str,
+    df_data: pd.DataFrame,
+    mw_lo: float = 5.0,
+    mw_hi: float = 8.0,
+) -> Tuple[float, float, float]:
+    """
+    Resolves fault mechanism mixture weights [fault_SS, fault_RS, fault_NM].
+
+    When fault_type is 'representative', 'auto', or 'dataset', computes the empirical
+    record-level fault mechanism proportions from df_data within (mw_lo, mw_hi].
+    This ensures parametric curves pass through the center of empirical scatter across
+    all magnitude bins without mechanism mismatch.
+
+    Otherwise, explicitly maps:
+        'SS' -> (1.0, 0.0, 0.0)
+        'RS' -> (0.0, 1.0, 0.0)
+        'NM' -> (0.0, 0.0, 1.0)
+    """
+    ft = fault_type.lower() if fault_type is not None else "representative"
+    if ft in ("representative", "auto", "dataset"):
+        m_mask = (df_data["Mw"] > mw_lo) & (df_data["Mw"] <= mw_hi)
+        sub = df_data[m_mask] if m_mask.any() else df_data
+        ss = float(sub["fault_SS"].mean()) if "fault_SS" in sub.columns else 0.0
+        rs = float(sub["fault_RS"].mean()) if "fault_RS" in sub.columns else 0.0
+        nm = float(sub["fault_NM"].mean()) if "fault_NM" in sub.columns else 0.0
+        tot = ss + rs + nm
+        if tot > 0:
+            return ss / tot, rs / tot, nm / tot
+        return 1.0, 0.0, 0.0
+    elif ft == "ss":
+        return 1.0, 0.0, 0.0
+    elif ft == "rs":
+        return 0.0, 1.0, 0.0
+    elif ft == "nm":
+        return 0.0, 0.0, 1.0
+    else:
+        raise ValueError(
+            f"Unsupported fault_type '{fault_type}'. Supported: 'representative', 'SS', 'RS', 'NM'."
+        )
 
 
 def _predict_synthetic_grid(
@@ -83,7 +125,7 @@ def plot_attenuation_psa(
     period_cols: List[str],
     target_periods: Optional[List[float]] = None,
     vs30_fixed: Optional[float] = None,
-    fault_type: str = "SS",
+    fault_type: str = "representative",
     rjb_min: float = 10.0,
     rjb_max: float = 200.0,
     n_points: int = 100,
@@ -116,10 +158,6 @@ def plot_attenuation_psa(
 
     matched_indices = [np.argmin(np.abs(period_floats - tp)) for tp in target_periods]
     rjb_sweep = np.geomspace(rjb_min, rjb_max, n_points)
-
-    ss_val = 1.0 if fault_type == "SS" else 0.0
-    rs_val = 1.0 if fault_type == "RS" else 0.0
-    nm_val = 1.0 if fault_type == "NM" else 0.0
 
     fig, axes = plt.subplots(n_rows, n_cols, figsize=figsize, sharex=True, sharey=True)
     if n_rows == 1:
@@ -156,16 +194,20 @@ def plot_attenuation_psa(
             # 2. Plot model attenuation curves for this specific Vs30 condition
             for c_info in CURVE_SPECS:
                 mw_val = c_info["mw"]
-                feats = []
-                for r in rjb_sweep:
-                    r_clamped = max(r, 0.01)
-                    feats.append([
-                        r_clamped, np.log(r_clamped),
-                        eval_vs30, np.log(eval_vs30),
-                        mw_val, ss_val, rs_val, nm_val
-                    ])
-                feats = np.array(feats, dtype=np.float32)
-                psa_lin, _ = _predict_synthetic_grid(model, feats, norm_stats)
+                ss_val, rs_val, nm_val = _resolve_fault_mechanism(
+                    fault_type, df_data, c_info.get("m_lo", mw_val - 0.5), c_info.get("m_hi", mw_val + 0.5)
+                )
+                x_syn = np.column_stack([
+                    rjb_sweep,
+                    np.log(rjb_sweep),
+                    np.full_like(rjb_sweep, eval_vs30),
+                    np.full_like(rjb_sweep, np.log(eval_vs30)),
+                    np.full_like(rjb_sweep, mw_val),
+                    np.full_like(rjb_sweep, ss_val),
+                    np.full_like(rjb_sweep, rs_val),
+                    np.full_like(rjb_sweep, nm_val),
+                ])
+                psa_lin, _ = _predict_synthetic_grid(model, x_syn, norm_stats)
 
                 ax.plot(
                     rjb_sweep,
@@ -216,7 +258,7 @@ def plot_attenuation_pga(
     df_data: pd.DataFrame,
     norm_stats: Dict[str, torch.Tensor],
     vs30_fixed: Optional[float] = None,
-    fault_type: str = "SS",
+    fault_type: str = "representative",
     rjb_min: float = 10.0,
     rjb_max: float = 200.0,
     n_points: int = 100,
@@ -230,10 +272,6 @@ def plot_attenuation_pga(
     """
     n_cols = len(VS30_BINS)
     rjb_sweep = np.geomspace(rjb_min, rjb_max, n_points)
-
-    ss_val = 1.0 if fault_type == "SS" else 0.0
-    rs_val = 1.0 if fault_type == "RS" else 0.0
-    nm_val = 1.0 if fault_type == "NM" else 0.0
 
     pga_col = "PGA (g)" if "PGA (g)" in df_data.columns else "pga_true"
 
@@ -266,6 +304,9 @@ def plot_attenuation_pga(
         # 2. Predicted parametric curves for standard magnitudes Mw = [5.5, 6.5, 7.5]
         for c_info in CURVE_SPECS:
             mw_val = c_info["mw"]
+            ss_val, rs_val, nm_val = _resolve_fault_mechanism(
+                fault_type, df_data, c_info.get("m_lo", mw_val - 0.5), c_info.get("m_hi", mw_val + 0.5)
+            )
             x_syn = np.column_stack([
                 rjb_sweep,
                 np.log(rjb_sweep),
@@ -297,7 +338,6 @@ def plot_attenuation_pga(
             ax.set_ylabel(r"$\mathbf{PGA\ (g)}$", fontsize=12)
 
     fig.text(0.5, 0.12, r"$\mathbf{Distance,\ R_{JB}\ (km)}$", ha="center", fontsize=12)
-    fig.text(0.025, 0.58, r"$\mathbf{Intensity\ Measure\ (g)}$", va="center", rotation="vertical", fontsize=12)
 
     legend_elements = [
         Line2D([0], [0], marker="o", color="w", markerfacecolor="none", markeredgecolor="#6baed6", markeredgewidth=1.0, markersize=7, label=r"Recorded (5 < $M_w \leq$ 6)"),
