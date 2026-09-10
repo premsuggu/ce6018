@@ -3,6 +3,7 @@ Per-period performance curves (R², RMSE, Bias) across spectral periods.
 Reference: Cell 25 of others/gnn/GNN.ipynb.
 """
 
+import re
 from typing import List, Optional, Tuple
 
 import matplotlib.pyplot as plt
@@ -20,7 +21,8 @@ def plot_per_period_performance(
     """
     period_floats = []
     for c in df_metrics['period']:
-        val = float(str(c).replace('T', '').replace('S', ''))
+        m = re.search(r"(\d+\.?\d*)", str(c))
+        val = float(m.group(1)) if m else float(c)
         period_floats.append(val)
     periods = np.array(period_floats)
 

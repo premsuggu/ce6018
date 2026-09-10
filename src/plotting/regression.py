@@ -26,11 +26,18 @@ def plot_regression_scatter(
     y_t = y_true_log.flatten()
     y_p = y_pred_log.flatten()
 
+    mask = np.isfinite(y_t) & np.isfinite(y_p)
+    y_t = y_t[mask]
+    y_p = y_p[mask]
+
+    fig, ax = plt.subplots(figsize=figsize)
+    if len(y_t) == 0:
+        ax.set_title(f"{title} (No valid data)", fontweight='bold', fontsize=12)
+        return fig
+
     r2 = r2_score(y_t, y_p)
     rmse = np.sqrt(mean_squared_error(y_t, y_p))
     bias = np.mean(y_t - y_p)
-
-    fig, ax = plt.subplots(figsize=figsize)
 
     # Scatter
     ax.scatter(y_t, y_p, color='#1f78b4', alpha=0.3, s=10, edgecolors='none')

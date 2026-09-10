@@ -98,7 +98,7 @@ def spectral(ev, periods, title, offset, path):
 # --- 2. EDA & Evaluation ---
 def hist(ax, x, title, xlabel, log=False, color="#4C78A8"):
     x = x[np.isfinite(x)]
-    if x.empty: return
+    if len(x) == 0: return
     if log: x = x[x > 0]
     l = lims(x, positive=log)
     if log: ax.set_xscale("log")
@@ -229,8 +229,14 @@ def _binned_residual_stats(x_feature, residual, n_bins=10):
 
 def resid_plot(xte_raw, y_true_log_subset, y_pred_log_subset, labels, title, path):
     fig, axes = plt.subplots(2, 2, figsize=(14, 10), constrained_layout=True)
-    mags = xte_raw.get("mag", xte_raw.get("Earthquake Magnitude")).values
-    dists = xte_raw.get("dist", xte_raw.get("Joyner-Boore Dist. (km)")).values
+    def _find_series(df, candidates):
+        for c in candidates:
+            if c in df.columns:
+                return df[c].values
+        return np.zeros(len(df))
+
+    mags = _find_series(xte_raw, ["mag", "Earthquake Magnitude", "Magnitude", "M"])
+    dists = _find_series(xte_raw, ["dist", "Joyner-Boore Dist. (km)", "Joyner_Boore_Rjb", "RJB"])
     
     for i, t in enumerate(labels):
         resid = y_true_log_subset[:, i] - y_pred_log_subset[:, i]
@@ -367,14 +373,27 @@ def calculate_sigma_decomposition(residuals, event_ids):
         for eqid in unique_events:
             event_mask = (event_ids == eqid)
             event_res = res[event_mask]
+            if len(event_res) == 0:
+                continue
             
-            mu_eq = np.mean(event_res)
+            mu_eq = float(np.mean(event_res))
             event_means.append(mu_eq)
-            # Intra-event residual (delta W)
-            intra_residuals.extend(event_res - mu_eq)
+            # Intra-event residual (delta W): standard ANOVA only utilizes events with >= 2 recordings
+            if len(event_res) >= 2:
+                intra_residuals.extend(event_res - mu_eq)
             
-        tau[i] = np.std(event_means, ddof=1)
-        phi[i] = np.std(intra_residuals, ddof=1)
-        sigma_total[i] = np.sqrt(tau[i]**2 + phi[i]**2)
+        # Fallback to all intra residuals if no multi-station events
+        if len(intra_residuals) == 0 and len(unique_events) > 0:
+            for eqid in unique_events:
+                event_mask = (event_ids == eqid)
+                event_res = res[event_mask]
+                intra_residuals.extend(event_res - np.mean(event_res))
+
+        tau[i] = float(np.std(event_means, ddof=1)) if len(event_means) > 1 else 0.0
+        phi[i] = float(np.std(intra_residuals, ddof=1)) if len(intra_residuals) > 1 else 0.0
+        sig_tot = np.sqrt(tau[i]**2 + phi[i]**2)
+        if sig_tot == 0.0 and len(res) > 1:
+            sig_tot = float(np.std(res, ddof=1))
+        sigma_total[i] = sig_tot
         
     return sigma_total, tau, phi

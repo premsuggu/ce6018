@@ -1,6 +1,10 @@
 from pathlib import Path
-from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR, _eda_frame
-import kit
+try:
+    from .config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR, _eda_frame
+    from . import kit
+except ImportError:
+    from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR, _eda_frame
+    import kit
 
 def main():
     data = load_evaluation_data()

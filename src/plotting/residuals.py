@@ -35,23 +35,36 @@ def plot_residuals_per_feature(
         x_vals = df_residuals[feat].values
         res_vals = df_residuals[target_col].values
 
+        valid_mask = np.isfinite(x_vals) & np.isfinite(res_vals)
+        x_vals = x_vals[valid_mask]
+        res_vals = res_vals[valid_mask]
+        if len(x_vals) == 0:
+            continue
+
         # Scatter
         ax.scatter(x_vals, res_vals, color='#7f7f7f', alpha=0.35, s=12, label='Record')
 
         # Binning
         if feat in ['Rjb', 'Vs30']:
             # Log-spaced bins
-            bins = np.geomspace(max(x_vals.min(), 0.01), x_vals.max(), n_bins + 1)
+            min_v = max(float(x_vals.min()), 0.01)
+            max_v = max(float(x_vals.max()), min_v + 1e-4)
+            bins = np.geomspace(min_v, max_v, n_bins + 1)
             ax.set_xscale('log')
         else:
-            bins = np.linspace(x_vals.min(), x_vals.max(), n_bins + 1)
+            min_v = float(x_vals.min())
+            max_v = max(float(x_vals.max()), min_v + 1e-4)
+            bins = np.linspace(min_v, max_v, n_bins + 1)
 
         bin_centers = []
         bin_means = []
         bin_stds = []
 
         for b_idx in range(n_bins):
-            mask = (x_vals >= bins[b_idx]) & (x_vals < bins[b_idx + 1])
+            if b_idx == n_bins - 1:
+                mask = (x_vals >= bins[b_idx]) & (x_vals <= bins[b_idx + 1])
+            else:
+                mask = (x_vals >= bins[b_idx]) & (x_vals < bins[b_idx + 1])
             if mask.sum() >= 3:
                 if feat in ['Rjb', 'Vs30']:
                     center = np.sqrt(bins[b_idx] * bins[b_idx + 1])
@@ -101,16 +114,23 @@ def plot_residuals_distribution(
     res = residuals.flatten()
     res = res[np.isfinite(res)]
 
+    fig, ax = plt.subplots(figsize=figsize)
+    if len(res) == 0:
+        ax.set_title(f"Residual Distribution — {target_name} (No valid data)", fontweight='bold', fontsize=12)
+        return fig
+
     mu = float(np.mean(res))
     sigma = float(np.std(res))
 
-    fig, ax = plt.subplots(figsize=figsize)
-    count, bins, _ = ax.hist(res, bins=40, density=True, alpha=0.6, color='#2b83ba', edgecolor='black', label='Empirical Residuals')
+    count, bins, _ = ax.hist(res, bins=min(40, max(5, len(res) // 5)), density=True, alpha=0.6, color='#2b83ba', edgecolor='black', label='Empirical Residuals')
 
     # Gaussian PDF
-    x_pdf = np.linspace(bins.min(), bins.max(), 200)
-    y_pdf = norm.pdf(x_pdf, mu, sigma)
-    ax.plot(x_pdf, y_pdf, 'r-', linewidth=2.2, label=f'Gaussian Fit\n(μ={mu:+.3f}, σ={sigma:.3f})')
+    if sigma > 1e-6:
+        x_pdf = np.linspace(bins.min(), bins.max(), 200)
+        y_pdf = norm.pdf(x_pdf, mu, sigma)
+        ax.plot(x_pdf, y_pdf, 'r-', linewidth=2.2, label=f'Gaussian Fit\n(μ={mu:+.3f}, σ={sigma:.3f})')
+    else:
+        ax.axvline(mu, color='r', linestyle='-', linewidth=2.0, label=f'Mean (μ={mu:+.3f})')
 
     ax.axvline(0.0, color='black', linestyle='--', linewidth=1.2, alpha=0.7)
     ax.set_title(f"Residual Distribution — {target_name}", fontweight='bold', fontsize=12)

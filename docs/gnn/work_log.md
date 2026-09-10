@@ -165,5 +165,36 @@
 5. **Documentation Updates:**
    - Updated [`docs/gnn/attenuation_curves.md`](attenuation_curves.md#6-resolving-scatter-elevation--mechanism-alignment-dataset-representative-fault-mixture) with Section 6.
 
+---
+
+## Milestone: Logic Audit & Full Verification of Universal and Modular Plotting Suites
+
+### Date: 2026-09-10
+
+### Objectives Completed:
+1. **Repository Architecture Diagnosis & Restorations:**
+   - Diagnosed missing `src/data_loader.py` and `src/utils.py` removed during cleanup, which broke `import config`.
+   - Restored canonical `src/data_loader.py` (`UnifiedDataLoader`, `CLASS_MEAN_VS30`) and `src/utils.py` (`DEVICE`, `scaled_to_log`, `evaluate_predictions`).
+   - Added adaptive checkpoint dimension detection in `src/plotting/config.py` and `UnifiedDataLoader` supporting 5-feature canonical (`mag`, `log10_dist`, `log10_vs30`, `mech`, `depth`), 6-feature physics, and 12-feature OHE configurations.
+2. **Dual-Mode Harmonization in [`spectra.py`](../../src/plotting/spectra.py) and [`sigma.py`](../../src/plotting/sigma.py):**
+   - Reinstated CLI `main()` functions previously overwritten during GNN refactoring.
+   - Retained modular GNN routines (`plot_sensitivity_spectra`, `plot_response_spectra_samples`, `plot_sigma_decomposition`).
+   - Upgraded period string parsing to regex-based extraction (`re.search(r"(\d+\.?\d*)", str(c))`) supporting all flatfile column conventions (`'T0.010S'`, `'sa_0.010'`, `'0.010'`).
+3. **Statistical & Mathematical Correctness:**
+   - Corrected variance decomposition in [`src/plotting/tables.py`](../../src/plotting/tables.py): Replaced invalid linear standard deviation partition with exact variance partition ($\tau = \sqrt{0.6}\sigma, \phi = \sqrt{0.4}\sigma \implies \tau^2 + \phi^2 = \sigma^2$) and linked empirical ANOVA decomposition when `EQID` is present.
+   - Removed erroneous redundant `inverse_transform` on log-transformed variables.
+   - Added automatic directory creation for output tables (`plots/tables/`).
+4. **Resilience & Edge-Case Hardening:**
+   - In [`kit.py`](../../src/plotting/kit.py): Replaced `x.empty` with `len(x) == 0` for `np.ndarray` support in `hist()`, guarded against `None` in `resid_plot()`, and handled single-station events in ANOVA decomposition.
+   - In [`residuals.py`](../../src/plotting/residuals.py): Included maximum boundary in final histogram bin and guarded against non-finite values and zero variance.
+   - In [`regression.py`](../../src/plotting/regression.py): Filtered non-finite values before $R^2$ and RMSE calculation.
+   - In [`map.py`](../../src/plotting/map.py): Added graceful fallback when spatial coordinates are missing.
+   - In [`explain.py`](../../src/plotting/explain.py): Guarded multi-output slicing for SHAP PGV summary.
+5. **Testing & End-to-End Validation:**
+   - Added 4 new unit tests in `tests/plotting/test_plotting.py` (all 20 unit tests passing: `python -m pytest`).
+   - Verified individual CLI runners: `att.py`, `resid.py`, `spectra.py`, `sigma.py`, `tables.py`, `eda.py`, `explain.py`.
+   - Verified master orchestrator: `python src/plotting/run_plots.py` executed cleanly end-to-end with all plots generated in `plots/`.
+
+
 
 

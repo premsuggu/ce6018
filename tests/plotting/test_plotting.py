@@ -133,3 +133,62 @@ def test_plot_map(mock_plot_data):
     fig = plot_earthquake_map(df_data)
     assert isinstance(fig, plt.Figure)
     plt.close(fig)
+
+
+def test_period_parsing():
+    from src.plotting.spectra import _parse_period_seconds
+    from src.plotting.performance import plot_per_period_performance
+    
+    # Test across multiple flatfile naming conventions
+    cols = ['T0.010S', 'sa_0.200', '0.500', 'T1.000S']
+    parsed = _parse_period_seconds(cols)
+    np.testing.assert_allclose(parsed, [0.010, 0.200, 0.500, 1.000])
+
+    df_metrics = pd.DataFrame({
+        'period': ['sa_0.010', 'sa_0.100', 'sa_1.000'],
+        'R2': [0.8, 0.85, 0.75],
+        'RMSE': [0.3, 0.28, 0.35],
+        'Bias': [0.01, -0.02, 0.03],
+    })
+    fig = plot_per_period_performance(df_metrics)
+    assert isinstance(fig, plt.Figure)
+    plt.close(fig)
+
+
+def test_sigma_variance_consistency():
+    from src.plotting.tables import compute_residuals_and_sigma
+    
+    # Generate test residuals
+    np.random.seed(42)
+    y_true = np.random.normal(0, 1, (50, 3))
+    y_pred = np.random.normal(0, 0.8, (50, 3))
+    output_cols = ['PGA', 'sa_0.200', 'sa_1.000']
+    
+    df_sig = compute_residuals_and_sigma(y_true, y_pred, output_cols)
+    assert len(df_sig) == 3
+    
+    for _, row in df_sig.iterrows():
+        tau = row['Between-Event (tau)']
+        phi = row['Within-Event (phi)']
+        sig = row['Total Sigma']
+        # tau^2 + phi^2 must equal sig^2
+        np.testing.assert_allclose(tau**2 + phi**2, sig**2, rtol=1e-5)
+
+
+def test_regression_scatter_nan_resilience():
+    y_true = np.array([1.0, np.nan, 2.5, 3.0, np.inf])
+    y_pred = np.array([1.1, 2.0, np.nan, 3.1, 4.0])
+    fig = plot_regression_scatter(y_true, y_pred)
+    assert isinstance(fig, plt.Figure)
+    plt.close(fig)
+
+
+def test_map_graceful_fallback():
+    df_no_coords = pd.DataFrame({
+        'Mw': [5.5, 6.0],
+        'PGA': [0.1, 0.2],
+    })
+    fig = plot_earthquake_map(df_no_coords)
+    assert isinstance(fig, plt.Figure)
+    plt.close(fig)
+

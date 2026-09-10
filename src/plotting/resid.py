@@ -1,6 +1,10 @@
 import numpy as np
-from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
-import kit
+try:
+    from .config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
+    from . import kit
+except ImportError:
+    from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
+    import kit
 
 def main():
     data = load_evaluation_data()

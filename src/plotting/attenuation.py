@@ -51,8 +51,12 @@ def _resolve_fault_mechanism(
     """
     ft = fault_type.lower() if fault_type is not None else "representative"
     if ft in ("representative", "auto", "dataset"):
-        m_mask = (df_data["Mw"] > mw_lo) & (df_data["Mw"] <= mw_hi)
-        sub = df_data[m_mask] if m_mask.any() else df_data
+        mw_col = "Mw" if "Mw" in df_data.columns else ("mag" if "mag" in df_data.columns else ("Earthquake Magnitude" if "Earthquake Magnitude" in df_data.columns else None))
+        if mw_col is not None:
+            m_mask = (df_data[mw_col] > mw_lo) & (df_data[mw_col] <= mw_hi)
+            sub = df_data[m_mask] if m_mask.any() else df_data
+        else:
+            sub = df_data
         ss = float(sub["fault_SS"].mean()) if "fault_SS" in sub.columns else 0.0
         rs = float(sub["fault_RS"].mean()) if "fault_RS" in sub.columns else 0.0
         nm = float(sub["fault_NM"].mean()) if "fault_NM" in sub.columns else 0.0
@@ -152,7 +156,7 @@ def plot_attenuation_psa(
     # Parse period floats from column names (e.g. 'T0.010S' -> 0.010)
     period_floats = []
     for c in period_cols:
-        m = re.search(r"T([\d.]+)S", c)
+        m = re.search(r"(\d+\.?\d*)", str(c))
         period_floats.append(float(m.group(1)) if m else float(c))
     period_floats = np.array(period_floats)
 

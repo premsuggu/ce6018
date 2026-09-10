@@ -1,9 +1,17 @@
+import re
+import numpy as np
 import pandas as pd
-from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
-import kit
+try:
+    from .config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
+    from . import kit
+except ImportError:
+    from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
+    import kit
 
 def _nearest_period_col(period_cols, target):
-    def pfloat(c): return float(c.split('_')[1])
+    def pfloat(c):
+        m = re.search(r"(\d+\.?\d*)", str(c))
+        return float(m.group(1)) if m else float(c)
     diffs = [(c, abs(pfloat(c) - target)) for c in period_cols]
     best_c = min(diffs, key=lambda x: x[1])[0]
     return best_c, pfloat(best_c)
@@ -13,17 +21,25 @@ def main():
     df_clean = data['df_clean']
     
     FOCUSED_TARGET_PERIODS = [0.2, 1.0, 3.0]
-    period_cols = [c for c in df_clean.columns if c.startswith('sa_')]
+    period_cols = [c for c in df_clean.columns if c.startswith('sa_') or (c.startswith('T') and c.endswith('S'))]
+    if not period_cols:
+        period_cols = [f'sa_{p:.3f}' for p in data.get('periods', []) if f'sa_{p:.3f}' in df_clean.columns]
     
     chosen = []
     for tp in FOCUSED_TARGET_PERIODS:
         col, used_p = _nearest_period_col(period_cols, tp)
         chosen.append((tp, col, used_p))
 
+    def _find_val(df, candidates):
+        for c in candidates:
+            if c in df.columns:
+                return pd.to_numeric(df[c], errors='coerce')
+        return pd.Series(np.nan, index=df.index)
+
     out = pd.DataFrame({
-        'Magnitude': pd.to_numeric(df_clean['mag'], errors='coerce'),
-        'Joyner-Boore Dist. (km)': pd.to_numeric(df_clean['dist'], errors='coerce'),
-        'PGA (g)': pd.to_numeric(df_clean['pga'], errors='coerce'),
+        'Magnitude': _find_val(df_clean, ['mag', 'Earthquake Magnitude', 'Magnitude', 'M']),
+        'Joyner-Boore Dist. (km)': _find_val(df_clean, ['dist', 'Joyner-Boore Dist. (km)', 'Joyner_Boore_Rjb', 'RJB']),
+        'PGA (g)': _find_val(df_clean, ['pga', 'PGA (g)', 'PGA']),
     })
 
     sa_plot_specs = []

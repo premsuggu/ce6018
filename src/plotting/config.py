@@ -7,21 +7,29 @@ from pathlib import Path
 from sklearn.preprocessing import StandardScaler, PolynomialFeatures
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+for p in [REPO_ROOT, SRC_DIR]:
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
 from data_loader import UnifiedDataLoader, CLASS_MEAN_VS30
 from utils import DEVICE
 
 # ==========================================
 # 1. CONFIGURATION
 # ==========================================
-ACTIVE_MODEL_PATH = 'results\\tabnet\\source_model.zip'
+ACTIVE_MODEL_PATH = 'results/models/tabnet/source_model_tabnet.zip'
 MODEL_TYPE = 'tabnet'  
 DATASET_TYPE = 'nga'   
 
 PLOTS_DIR = Path('plots')
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 
-def pfloat(col): return float(col.split('_')[1]) # Since it's sa_0.010 now
+def pfloat(col):
+    import re
+    m = re.search(r"(\d+\.?\d*)", str(col))
+    return float(m.group(1)) if m else float(col)
 
 def eval_scaled(y_true_s, y_pred_s, sy, label):
     yt = sy.inverse_transform(y_true_s)
@@ -63,12 +71,20 @@ def _mechanism_label(mech):
 
 def _eda_frame(df, is_source=False):
     out = df.copy()
-    out['Magnitude_for_EDA'] = pd.to_numeric(out.get('mag', np.nan), errors='coerce')
-    out['Rjb_for_EDA'] = pd.to_numeric(out.get('dist', np.nan), errors='coerce')
-    out['Vs30_for_EDA'] = pd.to_numeric(out.get('vs30', np.nan), errors='coerce')
-    out['Depth_for_EDA'] = pd.to_numeric(out.get('depth', np.nan), errors='coerce')
-    if 'mech' in out.columns:
-        out['Mechanism_Class'] = out['mech'].apply(_mechanism_label)
+    def _find_col(candidates):
+        for c in candidates:
+            if c in out.columns:
+                return out[c]
+        return pd.Series(np.nan, index=out.index)
+
+    out['Magnitude_for_EDA'] = pd.to_numeric(_find_col(['mag', 'Earthquake Magnitude', 'Magnitude', 'M']), errors='coerce')
+    out['Rjb_for_EDA'] = pd.to_numeric(_find_col(['dist', 'Joyner-Boore Dist. (km)', 'Joyner_Boore_Rjb', 'RJB']), errors='coerce')
+    out['Vs30_for_EDA'] = pd.to_numeric(_find_col(['vs30', 'Vs30 (m/s) selected for analysis', 'Vs30Sc']), errors='coerce')
+    out['Depth_for_EDA'] = pd.to_numeric(_find_col(['depth', 'Hypocenter Depth (km)', 'Evdepth_km_']), errors='coerce')
+    
+    mech_s = _find_col(['mech', 'Mechanism Based on Rake Angle', 'Fault_Mechanisc', 'FM_Type'])
+    if not mech_s.isna().all():
+        out['Mechanism_Class'] = mech_s.apply(_mechanism_label)
     else:
         out['Mechanism_Class'] = 'Unknown'
         
@@ -92,7 +108,20 @@ def load_evaluation_data():
     if not os.path.exists(ACTIVE_MODEL_PATH):
         raise FileNotFoundError(f'Error: Model not found at {ACTIVE_MODEL_PATH}')
 
-    loader = UnifiedDataLoader(DATASET_TYPE, is_tabnet=(MODEL_TYPE == 'tabnet'))
+    expected_in_dim = None
+    expected_out_dim = None
+    if MODEL_TYPE == 'tabnet':
+        import zipfile, json
+        try:
+            with zipfile.ZipFile(ACTIVE_MODEL_PATH) as z:
+                if 'model_params.json' in z.namelist():
+                    p = json.loads(z.read('model_params.json').decode('utf-8'))
+                    expected_in_dim = p.get('init_params', {}).get('input_dim')
+                    expected_out_dim = p.get('init_params', {}).get('output_dim')
+        except Exception:
+            pass
+
+    loader = UnifiedDataLoader(DATASET_TYPE, is_tabnet=(MODEL_TYPE == 'tabnet'), input_dim=expected_in_dim, output_dim=expected_out_dim)
     df_clean = loader.load_and_standardize()
     splits = loader.get_splits()
 
@@ -304,10 +333,13 @@ def build_input_vector(input_cols, mag=6.5, dist=20.0, mech=0.0, vs30=None, cls=
     val_map = {
         'mag': mag,
         'dist': dist,
+        'log10_dist': np.log10(dist) if dist > 0 else 0,
+        'log10_vs30': np.log10(vs30) if vs30 > 0 else 0,
         'log10_Rjb': np.log10(dist) if dist > 0 else 0,
         'log10_Vs30': np.log10(vs30) if vs30 > 0 else 0,
         'vs30': vs30,
         'mech': mech,
+        'depth': depth,
         'Mech_0': 1.0 if mech == 0 else 0.0,
         'Mech_1': 1.0 if mech == 1 else 0.0,
         'Mech_2': 1.0 if mech == 2 else 0.0,

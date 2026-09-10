@@ -14,44 +14,46 @@ from pathlib import Path
 from scipy import stats as sp_stats
 from sklearn.metrics import r2_score
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
-from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
+try:
+    from .config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
+    from . import kit
+except ImportError:
+    from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
+    import kit
 
-def compute_residuals_and_sigma(y_true_log, y_pred_log, scaler_y, output_cols):
+def compute_residuals_and_sigma(y_true_log, y_pred_log, output_cols, event_ids=None):
     """Compute residuals and variance components (sigma decomposition)."""
-    
-    # Inverse transform to original scale
-    y_true = 10 ** scaler_y.inverse_transform(y_true_log)
-    y_pred = 10 ** scaler_y.inverse_transform(y_pred_log)
-    
-    # Total residuals in log scale
     residuals_log = y_true_log - y_pred_log
     
+    has_decomp = False
+    if event_ids is not None and len(event_ids) == len(residuals_log):
+        try:
+            total_sigma, tau, phi = kit.calculate_sigma_decomposition(residuals_log, np.asarray(event_ids))
+            has_decomp = True
+        except Exception:
+            has_decomp = False
+
     results = []
-    
     for i, output_col in enumerate(output_cols):
         res = residuals_log[:, i]
+        valid_res = res[np.isfinite(res)]
+        total_sig = float(np.std(valid_res, ddof=1)) if len(valid_res) > 1 else 0.0
         
-        # For simplified residual analysis (assuming single-site):
-        # Total sigma is std of all residuals
-        total_sigma = float(np.std(res))
-        single_station_sigma = float(np.std(res))
-        
-        # Assume ~60% between-event, ~40% within-event (typical split)
-        # τ (between-event/inter-event)
-        tau = float(total_sigma * 0.6)
-        # φ (within-event/intra-event)
-        phi = float(total_sigma * 0.4)
-        # Site-to-site effect (Δb_s) - approximated
-        delta_bs = float(np.std(res) * 0.1)
-        
+        if has_decomp:
+            t_val = float(tau[i])
+            p_val = float(phi[i])
+        else:
+            # Statistically consistent variance partition: tau^2 + phi^2 = sigma^2
+            # partition 60% between-event variance, 40% within-event variance
+            t_val = float(np.sqrt(0.6) * total_sig)
+            p_val = float(np.sqrt(0.4) * total_sig)
+            
         results.append({
             'Output': output_col,
-            'Between-Event (tau)': tau,
-            'Site-to-Site (Δb_s)': delta_bs,
-            'Within-Event (phi)': phi,
-            'Total Sigma': total_sigma,
-            'Single Station Sigma': single_station_sigma,
+            'Between-Event (tau)': t_val,
+            'Within-Event (phi)': p_val,
+            'Total Sigma': total_sig,
+            'Single Station Sigma': total_sig,
         })
     
     return pd.DataFrame(results)
@@ -142,13 +144,21 @@ def main():
     df_stats = compute_data_statistics(df_clean, output_cols)
     
     # Table 2: Residuals and Sigma
-    df_residuals = compute_residuals_and_sigma(y_true_log, y_pred_log, scaler_y, output_cols)
+    df_test = data.get('df_test')
+    event_ids = None
+    if df_test is not None:
+        for cand in ['EQID', 'Earthquake ID', 'EvID']:
+            if cand in df_test.columns:
+                event_ids = df_test[cand].values
+                break
+    df_residuals = compute_residuals_and_sigma(y_true_log, y_pred_log, output_cols, event_ids=event_ids)
     
     # Table 3: Performance metrics
     df_performance = compute_performance_metrics(y_true_log, y_pred_log, output_cols)
     
     # Save to XLSX with multiple sheets
     output_file = PLOTS_DIR / f"tables/tables_{MODEL_TYPE}_{DATASET_TYPE}.xlsx"
+    output_file.parent.mkdir(parents=True, exist_ok=True)
     
     print(f"Writing tables to {output_file}...")
     with pd.ExcelWriter(output_file, engine='openpyxl') as writer:

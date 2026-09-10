@@ -2,8 +2,12 @@ import shap
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
-from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
-import kit
+try:
+    from .config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
+    from . import kit
+except ImportError:
+    from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR
+    import kit
 import warnings
 
 warnings.filterwarnings('ignore', category=FutureWarning, module='shap')
@@ -56,7 +60,8 @@ def main():
     
     # SHAP Plot for PGV (index 1) if available
     has_pgv = 'log10_pgv' in data['output_cols']
-    if has_pgv:
+    can_slice_pgv = (isinstance(shap_values, list) and len(shap_values) > 1) or (not isinstance(shap_values, list) and getattr(shap_values, 'ndim', 0) == 3 and shap_values.shape[2] > 1)
+    if has_pgv and can_slice_pgv:
         print(f"Generating SHAP plot for PGV...")
         if isinstance(shap_values, list):
             sv_pgv = shap_values[1]  # Second output is PGV

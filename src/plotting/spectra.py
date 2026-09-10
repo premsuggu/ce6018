@@ -11,13 +11,19 @@ import torch
 import torch.nn as nn
 from scipy.signal import savgol_filter
 
-from .attenuation import _predict_synthetic_grid
+import re
+
+try:
+    from .attenuation import _predict_synthetic_grid
+except ImportError:
+    from attenuation import _predict_synthetic_grid
 
 
 def _parse_period_seconds(period_cols: List[str]) -> np.ndarray:
     secs = []
     for c in period_cols:
-        val = float(c.replace('T', '').replace('S', ''))
+        m = re.search(r"(\d+\.?\d*)", str(c))
+        val = float(m.group(1)) if m else float(c)
         secs.append(val)
     return np.array(secs)
 
@@ -198,3 +204,67 @@ def plot_response_spectra_samples(
     if save_path:
         fig.savefig(save_path, dpi=300, bbox_inches='tight')
     return fig
+
+
+def main():
+    try:
+        from .config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR, CLASS_MEAN_VS30, _mechanism_label, build_input_vector
+        from . import kit
+    except ImportError:
+        from config import load_evaluation_data, DATASET_TYPE, MODEL_TYPE, PLOTS_DIR, CLASS_MEAN_VS30, _mechanism_label, build_input_vector
+        import kit
+
+    data = load_evaluation_data()
+    ev = data['ev']
+    periods = data['periods']
+    offset = data['offset']
+    has_pgv = data['has_pgv']
+    predict_fn = data['predict_fn']
+    scaler_X = data['scaler_X']
+    scaler_y = data['scaler_y']
+    poly = data['poly']
+    
+    # 1. Evaluation Scatter & Spectral Performance Band
+    kit.selected_scatter(ev, periods, f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} Predictions", has_pgv, PLOTS_DIR / "pred_scatter.png")
+    kit.spectral(ev, periods, f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()} Spectral Performance", offset, PLOTS_DIR / "spectral_band.png")
+    
+    # 2. Parametric Spectra
+    def generate_synthetic_predictions(mw, rjb, mech, cls):
+        x = build_input_vector(data['input_cols'], mag=mw, dist=rjb, mech=mech, cls=cls)
+        x_scaled = scaler_X.transform(x)
+        if poly is not None:
+            x_scaled = poly.transform(x_scaled)
+        y_s = predict_fn(x_scaled)
+        y_log = scaler_y.inverse_transform(y_s)[0]
+        sa_vals = 10 ** y_log[offset:offset + len(periods)]
+        return periods, np.nan_to_num(sa_vals, nan=1e-12)
+
+    mw_default = 6.5
+    rjb_default = 20.0
+    mech_default = 0.0
+    cls_default = "B"
+    
+    # Representative mechanisms (0=SS, 90=Thrust/Reverse, -90=Normal)
+    rep_mechs = [0.0, 90.0, -90.0]
+
+    sets = [
+        ([(f"R_jb={r:g} km", *generate_synthetic_predictions(mw_default, r, mech_default, cls_default)) for r in [5, 25, 50, 75]], 
+         f"M_w={mw_default:.1f}, V_s30={CLASS_MEAN_VS30[cls_default]:.0f} m/s, {_mechanism_label(mech_default)}"),
+        
+        ([(f"M_w={mm:g}", *generate_synthetic_predictions(mm, rjb_default, mech_default, cls_default)) for mm in [4.5, 5.5, 6.5, 7.5]], 
+         f"R_jb={rjb_default:.0f} km, V_s30={CLASS_MEAN_VS30[cls_default]:.0f} m/s, {_mechanism_label(mech_default)}"),
+        
+        ([(f"Site {c}", *generate_synthetic_predictions(mw_default, rjb_default, mech_default, c)) for c in ["B", "C", "D", "E"]], 
+         f"M_w={mw_default:.1f}, R_jb={rjb_default:.0f} km, {_mechanism_label(mech_default)}"),
+        
+        ([(f"{_mechanism_label(mv)} ({mv:g})", *generate_synthetic_predictions(mw_default, rjb_default, mv, cls_default)) for mv in rep_mechs], 
+         f"M_w={mw_default:.1f}, R_jb={rjb_default:.0f} km, V_s30={CLASS_MEAN_VS30[cls_default]:.0f} m/s"),
+    ]
+
+    kit.param_panel(sets, periods, f"{MODEL_TYPE.upper()} {DATASET_TYPE.upper()}", PLOTS_DIR / "param_spectra.png")
+    print("Spectra and evaluation plots saved successfully.")
+
+
+if __name__ == "__main__":
+    main()
+
