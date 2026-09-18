@@ -14,8 +14,8 @@ from sklearn.neighbors import NearestNeighbors
 
 EARTH_RADIUS_KM = 6371.0
 
-# Standard 106 pseudo-spectral acceleration (PSA) periods
-PSA_COLS = [
+# Full 111 pseudo-spectral acceleration (PSA) periods in NGA-West2 flatfile
+FULL_NGA_PSA_COLS = [
     'T0.010S', 'T0.020S', 'T0.022S', 'T0.025S', 'T0.029S', 'T0.030S',
     'T0.032S', 'T0.035S', 'T0.036S', 'T0.040S', 'T0.042S', 'T0.044S',
     'T0.045S', 'T0.046S', 'T0.048S', 'T0.050S', 'T0.055S', 'T0.060S',
@@ -36,7 +36,52 @@ PSA_COLS = [
     'T9.000S', 'T9.500S', 'T10.000S', 'T11.000S', 'T12.000S', 'T13.000S',
     'T14.000S', 'T15.000S', 'T20.000S',
 ]
+
+# Standard 90 pseudo-spectral acceleration (PSA) periods (exact intersection of NGA-West2 and India_ResP)
+PSA_COLS = [
+    'T0.010S', 'T0.020S', 'T0.022S', 'T0.025S', 'T0.029S', 'T0.030S',
+    'T0.032S', 'T0.035S', 'T0.036S', 'T0.040S', 'T0.042S', 'T0.044S',
+    'T0.045S', 'T0.046S', 'T0.048S', 'T0.050S', 'T0.055S', 'T0.060S',
+    'T0.065S', 'T0.067S', 'T0.070S', 'T0.075S', 'T0.080S', 'T0.085S',
+    'T0.090S', 'T0.095S', 'T0.100S', 'T0.110S', 'T0.120S', 'T0.130S',
+    'T0.133S', 'T0.140S', 'T0.150S', 'T0.160S', 'T0.170S', 'T0.180S',
+    'T0.190S', 'T0.200S', 'T0.220S', 'T0.240S', 'T0.250S', 'T0.260S',
+    'T0.280S', 'T0.290S', 'T0.300S', 'T0.320S', 'T0.340S', 'T0.350S',
+    'T0.360S', 'T0.380S', 'T0.400S', 'T0.420S', 'T0.440S', 'T0.450S',
+    'T0.460S', 'T0.480S', 'T0.500S', 'T0.550S', 'T0.600S', 'T0.650S',
+    'T0.667S', 'T0.700S', 'T0.750S', 'T0.800S', 'T0.850S', 'T0.900S',
+    'T0.950S', 'T1.000S', 'T1.100S', 'T1.200S', 'T1.300S', 'T1.400S',
+    'T1.500S', 'T1.600S', 'T1.700S', 'T1.800S', 'T1.900S', 'T2.000S',
+    'T2.200S', 'T2.400S', 'T2.500S', 'T2.600S', 'T2.800S', 'T3.000S',
+    'T3.200S', 'T3.400S', 'T3.500S', 'T3.600S', 'T3.800S', 'T4.000S',
+]
 NUM_PERIODS = len(PSA_COLS)
+
+
+def get_intersection_periods(
+    india_resp_path: str = "dataset/India_ResP.csv",
+    nga_flatfile_path: Optional[str] = None,
+) -> List[str]:
+    """
+    Computes the exact intersection of spectral periods between India_ResP and NGA-West2 datasets.
+    Maps India_ResP column names ('D_T0.01', etc.) to standard NGA period names ('T0.010S').
+    Returns sorted list of matching period strings (e.g. 90 periods from T0.010S to T4.000S).
+    """
+    if not os.path.exists(india_resp_path):
+        return PSA_COLS
+
+    df_ind = pd.read_csv(india_resp_path, nrows=1)
+    ind_dt = [c for c in df_ind.columns if c.startswith("D_T")]
+    ind_periods = {f"T{float(c[3:]):.3f}S" for c in ind_dt}
+
+    if nga_flatfile_path and os.path.exists(nga_flatfile_path):
+        df_nga = pd.read_excel(nga_flatfile_path, engine="calamine", nrows=1)
+        nga_psa = [c for c in df_nga.columns if c.startswith("T") and c.endswith("S")]
+    else:
+        nga_psa = FULL_NGA_PSA_COLS
+
+    intersection = [p for p in nga_psa if p in ind_periods]
+    return intersection
 
 
 def clean_nga_flatfile(
@@ -300,3 +345,194 @@ def create_dataloaders(
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
     test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
     return train_loader, val_loader, test_loader
+
+
+# NEHRP Site Class median Vs30 values (used across TabNet and GNN transfer learning)
+CLASS_MEAN_VS30: Dict[str, float] = {
+    'A': 1500.0,
+    'B': 1067.7,
+    'C': 523.1,
+    'D': 254.6,
+    'E': 150.0,
+}
+
+
+def clean_india_resp(
+    df: pd.DataFrame,
+    periods: Optional[List[str]] = None,
+    clip_rjb: float = 0.01,
+) -> pd.DataFrame:
+    """
+    Cleans and standardizes regional Himalayan/Indian ground motion records (dataset/India_ResP.csv).
+    Harmonizes columns and transforms to match the SeismicGNN input and target conventions.
+
+    Features generated:
+    - EvID: Earthquake event ID
+    - Stcode: Station code
+    - Mw: Earthquake magnitude (from 'M')
+    - Rjb: Joyner-Boore distance in km (clipped at >= clip_rjb)
+    - Repi: Epicentral distance in km
+    - Vs30: Site velocity proxy mapped from 'Vs30Sc' using CLASS_MEAN_VS30
+    - log_Rjb: Natural log ln(Rjb)
+    - log_Vs30: Natural log ln(Vs30)
+    - fault_SS, fault_RS, fault_NM: One-hot mechanism indicators from 'FM_Type'
+    - ln(PGA): Natural log of Peak Ground Acceleration
+    - ln(PSA) for each period in periods (mapped from 'D_T...' to 'T...S')
+    """
+    if periods is None:
+        periods = PSA_COLS
+
+    df_clean = df.copy()
+
+    # Required core features
+    core_cols = ['EvID', 'M', 'RJB', 'Repi', 'Vs30Sc', 'FM_Type', 'PGA']
+    df_clean = df_clean.dropna(subset=core_cols).reset_index(drop=True)
+
+    # Filter strictly positive physical values
+    df_clean = df_clean[
+        (df_clean['M'] >= 3.0) &
+        (df_clean['RJB'] >= 0.0) &
+        (df_clean['Repi'] > 0.0) &
+        (df_clean['PGA'] > 0.0)
+    ].reset_index(drop=True)
+
+    # Harmonize column names
+    df_clean['Mw'] = df_clean['M'].astype(float)
+    df_clean['Rjb'] = df_clean['RJB'].astype(float).clip(lower=clip_rjb)
+    df_clean['Repi'] = df_clean['Repi'].astype(float)
+    df_clean['PGA (g)'] = df_clean['PGA'].astype(float)
+
+    # Map soil site class to continuous Vs30 proxy
+    df_clean['Vs30'] = df_clean['Vs30Sc'].astype(str).str.strip().str.upper().str[0].map(
+        lambda c: CLASS_MEAN_VS30.get(c, 760.0)
+    ).astype(float)
+
+    # Log transforms (natural log)
+    df_clean['log_Rjb'] = np.log(df_clean['Rjb'])
+    df_clean['log_Vs30'] = np.log(df_clean['Vs30'])
+
+    # Fault mechanism mapping:
+    # 'Thrust' -> Reverse (RS)
+    # 'Strike-slip' -> Strike-Slip (SS)
+    # 'Normal (down-dip extension)' -> Normal (NM)
+    # 'Oblique-Thrust (Reverse+SS)' -> RS=0.5, SS=0.5
+    fm_str = df_clean['FM_Type'].astype(str).str.strip().str.lower()
+    df_clean['fault_RS'] = fm_str.apply(
+        lambda s: 1.0 if 'thrust' in s and 'oblique' not in s else (0.5 if 'oblique' in s else 0.0)
+    )
+    df_clean['fault_SS'] = fm_str.apply(
+        lambda s: 1.0 if 'strike' in s else (0.5 if 'oblique' in s else 0.0)
+    )
+    df_clean['fault_NM'] = fm_str.apply(
+        lambda s: 1.0 if 'normal' in s else 0.0
+    )
+
+    # Map period columns ('D_T0.01' -> 'T0.010S', etc.)
+    dt_cols = [c for c in df_clean.columns if c.startswith('D_T')]
+    rename_dt = {c: f"T{float(c[3:]):.3f}S" for c in dt_cols}
+    df_clean = df_clean.rename(columns=rename_dt)
+
+    # Ensure all target periods are present and strictly positive
+    available_periods = [p for p in periods if p in df_clean.columns]
+    for p in available_periods:
+        df_clean = df_clean[df_clean[p] > 0]
+
+    df_clean = df_clean.reset_index(drop=True)
+    return df_clean
+
+
+def build_india_graphs(
+    dataframe: pd.DataFrame,
+    periods: Optional[List[str]] = None,
+    k: int = 4,
+    min_stations_per_event: int = 4,
+) -> List:
+    """
+    Compiles cleaned Himalayan/Indian flatfile records into event-level PyG spatial graphs.
+    Each graph represents one earthquake event ('EvID').
+    Nodes are recording stations capturing that event.
+    Spatial edges are constructed using k-Nearest Neighbors on station rupture distance coordinates.
+    Edge attributes (3D): [|ΔRjb|, |ΔVs30|, |ΔRepi|], matching the pre-trained SeismicGNN edge format.
+    """
+    if periods is None:
+        periods = [c for c in PSA_COLS if c in dataframe.columns]
+
+    from torch_geometric.data import Data
+    from torch_geometric.utils import to_undirected
+
+    dataset = []
+
+    for evid, group in dataframe.groupby('EvID'):
+        if len(group) < min_stations_per_event:
+            continue
+
+        group_reset = group.reset_index(drop=True)
+        n_stations = len(group_reset)
+
+        # 1. Node Features X (8D): [Rjb, log_Rjb, Vs30, log_Vs30, Mw, fault_SS, fault_RS, fault_NM]
+        node_features = group_reset[[
+            'Rjb', 'log_Rjb', 'Vs30', 'log_Vs30', 'Mw',
+            'fault_SS', 'fault_RS', 'fault_NM'
+        ]].values
+        x = torch.tensor(node_features, dtype=torch.float32)
+
+        # 2. Targets: ln(PSA) [N, NUM_PERIODS] and ln(PGA) [N, 1]
+        psa_values = group_reset[periods].values.astype(float)
+        pga_values = group_reset['PGA'].values.astype(float).reshape(-1, 1)
+
+        y_psa = torch.tensor(np.log(psa_values), dtype=torch.float32)
+        y_pga = torch.tensor(np.log(pga_values), dtype=torch.float32)
+
+        # 3. Spatial Topology: KNN on distance coordinates (Rjb, Repi)
+        rjb_vals = group_reset['Rjb'].values
+        repi_vals = group_reset['Repi'].values
+        vs30_vals = group_reset['Vs30'].values
+
+        coords = np.column_stack([rjb_vals, repi_vals])
+        k_eff = min(k + 1, n_stations)
+
+        nbrs = NearestNeighbors(n_neighbors=k_eff, metric='euclidean').fit(coords)
+        distances, indices = nbrs.kneighbors(coords)
+
+        edge_list = []
+        edge_attr_list = []
+
+        for i in range(n_stations):
+            for j_off in range(1, k_eff):  # Skip self-loop
+                nbr = indices[i, j_off]
+                edge_list.append([i, nbr])
+
+                delta_rjb = abs(rjb_vals[i] - rjb_vals[nbr])
+                delta_vs30 = abs(vs30_vals[i] - vs30_vals[nbr])
+                delta_repi = abs(repi_vals[i] - repi_vals[nbr])
+
+                edge_attr_list.append([delta_rjb, delta_vs30, delta_repi])
+
+        # 4. Undirected conversion
+        edge_index = torch.tensor(edge_list, dtype=torch.long).t().contiguous()
+        edge_attr = torch.tensor(edge_attr_list, dtype=torch.float32)
+
+        edge_index, edge_attr = to_undirected(
+            edge_index, edge_attr, num_nodes=n_stations, reduce='mean'
+        )
+
+        st_ids = (
+            group_reset['Stcode'].values
+            if 'Stcode' in group_reset.columns
+            else np.arange(n_stations)
+        )
+
+        # 5. Assemble Data object
+        graph_data = Data(
+            x=x,
+            edge_index=edge_index,
+            edge_attr=edge_attr,
+            y_psa=y_psa,
+            y_pga=y_pga,
+            eq_id=evid,
+            station_id=st_ids,
+        )
+        graph_data.y = y_psa
+        dataset.append(graph_data)
+
+    return dataset

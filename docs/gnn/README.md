@@ -24,8 +24,8 @@ The modular source code in `src/gnn/` is structured as follows:
 
 | Module | Responsibility | Key Classes / Functions |
 | :--- | :--- | :--- |
-| [`src/gnn/dataset.py`](../../src/gnn/dataset.py) | Data cleaning, physical screening, Haversine KNN graph compilation, event-level train/val/test splits, and PyG DataLoaders. | `clean_nga_flatfile`, `build_seismic_graphs`, `split_seismic_graphs`, `compute_normalization_stats`, `create_dataloaders` |
-| [`src/gnn/model.py`](../../src/gnn/model.py) | PyTorch Geometric GNN architectures preserving the exact specifications from `GNN.ipynb`. | `SeismicGNN`, `SeismicGNN_3Layer` |
+| [`src/gnn/dataset.py`](../../src/gnn/dataset.py) | Data cleaning, physical screening, Haversine/Rupture KNN graph compilation, event-level train/val/test splits, and PyG DataLoaders for both global (NGA-West2) and regional (India_ResP) catalogs. | `clean_nga_flatfile`, `clean_india_resp`, `build_seismic_graphs`, `build_india_graphs`, `split_seismic_graphs`, `compute_normalization_stats`, `create_dataloaders` |
+| [`src/gnn/model.py`](../../src/gnn/model.py) | PyTorch Geometric GNN architectures preserving the exact specifications from `GNN.ipynb` with flexible output period counts and graceful weight slicing. | `SeismicGNN`, `SeismicGNN_3Layer`, `load_seismic_gnn` |
 | [`src/gnn/loss.py`](../../src/gnn/loss.py) | Multi-task loss functions and Physics-Informed Neural Network (PINN) regularization. | `DualMSELoss`, `PhysicsPINNLoss` |
 | [`src/gnn/trainer.py`](../../src/gnn/trainer.py) | Training loop with `ReduceLROnPlateau`, early stopping, and physics fine-tuning. | `EarlyStopping`, `train_gnn`, `finetune_pinn` |
 | [`src/gnn/metrics.py`](../../src/gnn/metrics.py) | Log and physical space metrics, residual extraction, and 3-component sigma decomposition ($\sigma_{\text{tot}}, \tau, \phi$). | `evaluate_gnn`, `compute_residuals`, `decompose_sigma`, `per_period_metrics` |
@@ -38,4 +38,5 @@ The modular source code in `src/gnn/` is structured as follows:
 2. [Model Architecture Guide](model_architecture.md) — In-depth breakdown of `NNConv`, Edge MLPs, skip connections, dual readout heads, and normalization buffers.
 3. [PINN Physics Calibration Guide](pinn_calibration.md) — Details on the 3-node ring topology synthetic probe mechanism, soil amplification, and fault mechanism constraints.
 4. [Loss Functions & Regularization Guide](loss_functions.md) — Multi-level explanation of DualMSELoss, PINN physics loss terms, and curve smoothness analysis.
-5. [Work Log](work_log.md) — Chronological log of implementation milestones and test verifications.
+5. [Himalayan Transfer Learning Guide](transfer_learning.md) — Regional transfer learning workflow, period harmonization (90 PSA + 1 PGA), staged fine-tuning, and notebook usage.
+6. [Work Log](work_log.md) — Chronological log of implementation milestones and test verifications.

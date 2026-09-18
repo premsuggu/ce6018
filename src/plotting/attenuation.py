@@ -277,7 +277,7 @@ def plot_attenuation_pga(
     n_cols = len(VS30_BINS)
     rjb_sweep = np.geomspace(rjb_min, rjb_max, n_points)
 
-    pga_col = "PGA (g)" if "PGA (g)" in df_data.columns else "pga_true"
+    pga_col = "PGA (g)" if "PGA (g)" in df_data.columns else ("PGA" if "PGA" in df_data.columns else "pga_true")
 
     fig, axes = plt.subplots(1, n_cols, figsize=figsize, sharex=True, sharey=True)
 

@@ -41,7 +41,7 @@ class SeismicGNN(nn.Module):
         edge_dim: int = 3,
         hidden1: int = 64,
         hidden2: int = 32,
-        num_outputs: int = 106,
+        num_outputs: int = 90,
         x_mean: Optional[torch.Tensor] = None,
         x_std: Optional[torch.Tensor] = None,
         e_mean: Optional[torch.Tensor] = None,
@@ -132,7 +132,7 @@ class SeismicGNN_3Layer(nn.Module):
         hidden1: int = 64,
         hidden2: int = 32,
         hidden3: int = 16,
-        num_outputs: int = 106,
+        num_outputs: int = 90,
         x_mean: Optional[torch.Tensor] = None,
         x_std: Optional[torch.Tensor] = None,
         e_mean: Optional[torch.Tensor] = None,
@@ -210,6 +210,7 @@ def load_seismic_gnn(
     device: Optional[Union[str, torch.device]] = None,
     hidden1: int = 256,
     hidden2: int = 128,
+    num_periods: Optional[int] = None,
     act: Optional[str] = None,
 ) -> Tuple[SeismicGNN, Dict[str, torch.Tensor], Dict[str, Any]]:
     """
@@ -220,6 +221,7 @@ def load_seismic_gnn(
         device: Target torch device (defaults to CUDA if available, else CPU).
         hidden1: Size of first hidden convolution layer (default: 256).
         hidden2: Size of second hidden convolution layer (default: 128).
+        num_periods: Target number of output periods (default: from checkpoint, or sliced if specified).
         act: Activation function name (defaults to checkpoint's saved activation or 'relu' for legacy models).
 
     Returns:
@@ -233,17 +235,32 @@ def load_seismic_gnn(
         device = torch.device(device)
 
     ckpt = torch.load(checkpoint_path, map_location=device)
-    num_periods = ckpt.get("NUM_PERIODS", 106)
+    if num_periods is None:
+        num_periods = ckpt.get("NUM_PERIODS", 90)
     aggr_op = ckpt.get("aggr_op", "mean")
     act_name = act if act is not None else ckpt.get("act", "relu")
+
+    state_dict = ckpt["model_state"]
+
+    # If checkpoint has more periods (e.g. 111) than num_periods, slice weights cleanly
+    head_weight = state_dict.get("readout_psa.2.weight")
+    if head_weight is not None and head_weight.shape[0] > num_periods:
+        state_dict["readout_psa.2.weight"] = head_weight[:num_periods, :]
+        state_dict["readout_psa.2.bias"] = state_dict["readout_psa.2.bias"][:num_periods]
+
+    y_mean = ckpt["y_mean"].to(device)
+    y_std = ckpt["y_std"].to(device)
+    if y_mean.shape[0] > num_periods:
+        y_mean = y_mean[:num_periods]
+        y_std = y_std[:num_periods]
 
     norm_stats = {
         "x_mean": ckpt["x_mean"].to(device),
         "x_std": ckpt["x_std"].to(device),
         "e_mean": ckpt["e_mean"].to(device),
         "e_std": ckpt["e_std"].to(device),
-        "y_mean": ckpt["y_mean"].to(device),
-        "y_std": ckpt["y_std"].to(device),
+        "y_mean": y_mean,
+        "y_std": y_std,
         "y_pga_mean": ckpt["y_pga_mean"].to(device),
         "y_pga_std": ckpt["y_pga_std"].to(device),
     }
@@ -262,7 +279,6 @@ def load_seismic_gnn(
         act=act_name,
     ).to(device)
 
-    state_dict = ckpt["model_state"]
     model.load_state_dict(state_dict)
     model.eval()
 

@@ -195,6 +195,36 @@
    - Verified individual CLI runners: `att.py`, `resid.py`, `spectra.py`, `sigma.py`, `tables.py`, `eda.py`, `explain.py`.
    - Verified master orchestrator: `python src/plotting/run_plots.py` executed cleanly end-to-end with all plots generated in `plots/`.
 
+---
 
+## Milestone: Himalayan Seismic GNN Transfer Learning & Harmonized 90-Period Output Engine
 
+### Date: 2026-09-18
 
+### Objectives Completed:
+1. **Target Period Harmonization (Exact NGA-West2 $\cap$ India_ResP Intersection):**
+   - Harmonized output dimensions across both catalogs to the exact **90 PSA periods** ($T = 0.010\text{ s}$ to $4.000\text{ s}$) plus **PGA** (91 channels total).
+   - In [`src/gnn/dataset.py`](../../src/gnn/dataset.py): Updated `PSA_COLS` to 90 periods; preserved `FULL_NGA_PSA_COLS` (111 periods); added `get_intersection_periods()`.
+   - In [`src/gnn/model.py`](../../src/gnn/model.py): Updated default `num_outputs = 90` across `SeismicGNN` and `SeismicGNN_3Layer`; upgraded `load_seismic_gnn` with automatic in-memory weight slicing.
+   - Retrained baseline and PINN-calibrated NGA model on 90 periods ([`results/models/gnn/seismic_gnn.pt`](../../results/models/gnn/seismic_gnn.pt)).
+2. **Regional Himalayan Data Cleaning & Spatial Graph Compilation:**
+   - Implemented `clean_india_resp(df, periods, clip_rjb)` in `src/gnn/dataset.py`: Maps $M_w$, $R_{jb}$ (clipped $\ge 0.01$), NEHRP $V_{s30}$ proxies (`CLASS_MEAN_VS30`), one-hot fault mechanisms, and natural log transforms.
+   - Implemented `build_india_graphs(df, periods, k, min_stations_per_event)` in `src/gnn/dataset.py`: Compiles event-level spatial graphs where stations within the same earthquake event are connected via $k=4$ Nearest Neighbors in rupture distance space ($R_{jb}, R_{\text{epi}}$), generating 3D edge attributes $[|\Delta R_{jb}|, |\Delta V_{s30}|, |\Delta R_{\text{epi}}|]$.
+3. **End-to-End Himalayan Transfer Pipeline Notebook ([`gnn_him.ipynb`](../../gnn_him.ipynb)):**
+   - Created full 17-cell Jupyter Notebook pipeline implementing:
+     - Stage 0: Zero-shot NGA baseline evaluation on Himalayan test set.
+     - Stage 1: Readout head adaptation with frozen backbone (`conv1`, `conv2`, `edge_nn1`, `edge_nn2`).
+     - Stage 2: End-to-end fine-tuning with `DualMSELoss` and `PhysicsPINNLoss` (soil amplification ordering and mechanism scaling).
+     - Full seismological evaluation: Regression scatters, attenuation decay curves, response spectra sensitivity, residual distributions, 3-component sigma decomposition ($\sigma_{\text{tot}}, \tau, \phi$), and per-period performance trends.
+     - Checkpointing to `results/models/gnn/seismic_gnn_him.pt`.
+4. **Testing & Quality Assurance:**
+   - Added `tests/gnn/test_him_pipeline.py` with unit tests for data cleaning, graph compilation, and transfer forward pass.
+   - Resolved metric key casing compatibility in `src/gnn/metrics.py` (supporting both lowercase `'psa_r2'` and uppercase `'PSA_R2'`).
+   - Hardened `decompose_sigma` in `src/gnn/metrics.py` to auto-infer period dimensionality if `num_periods` is omitted.
+   - Added `'PGA'` alias support alongside `'PGA (g)'` in `src/plotting/attenuation.py` and `src/gnn/dataset.py`.
+   - Replaced non-ASCII Unicode characters in print statements (e.g. `\u0394` $\Delta$) with ASCII equivalents (`d_`) to prevent `UnicodeEncodeError` in Windows cp1252 consoles.
+   - Executed all 17 cells of `gnn_him.ipynb` end-to-end: zero runtime errors, generated all 9 diagnostic plots in `results/plots/gnn_him/`, and saved `results/models/gnn/seismic_gnn_him.pt`.
+   - Full test suite passing (23/23 tests passing: `python -m pytest tests`).
+5. **Documentation:**
+   - Created [`docs/gnn/transfer_learning.md`](transfer_learning.md) detailing motivation, mathematical formulation, graph topology, and staged fine-tuning protocols.
+   - Updated [`docs/gnn/README.md`](README.md) module table and guide index.

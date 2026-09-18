@@ -73,6 +73,15 @@ def evaluate_gnn(
         'PGA_R2': pga_r2,
         'PGA_MAE': pga_mae,
         'PGA_BIAS': pga_bias,
+        # Lowercase aliases for convenience
+        'psa_rmse': psa_rmse,
+        'psa_r2': psa_r2,
+        'psa_mae': psa_mae,
+        'psa_bias': psa_bias,
+        'pga_rmse': pga_rmse,
+        'pga_r2': pga_r2,
+        'pga_mae': pga_mae,
+        'pga_bias': pga_bias,
         'y_psa_true': y_psa_true,
         'y_psa_pred': y_psa_pred,
         'y_pga_true': y_pga_true,
@@ -152,14 +161,20 @@ def compute_residuals(
 
 def decompose_sigma(
     residuals_df: pd.DataFrame,
-    num_periods: int,
-) -> pd.DataFrame:
+    num_periods: Optional[int] = None,
+) -> Tuple[pd.DataFrame, Dict[str, float]]:
     """
     Computes 3-component standard deviation decomposition across periods:
     - tau (inter-event variability): std of event-mean residuals delta_B_e
     - phi (intra-event variability): std of within-event residuals delta_W_es
     - sigma_tot: sqrt(tau^2 + phi^2)
     """
+    if num_periods is None:
+        if len(residuals_df) > 0 and 'resid_psa' in residuals_df.columns:
+            num_periods = len(residuals_df['resid_psa'].iloc[0])
+        else:
+            num_periods = 90
+
     eq_groups = residuals_df.groupby('EQID')
 
     # Collect per-event mean residuals (delta_B_e) across periods
