@@ -20,6 +20,7 @@ __all__ = [
     "load_seismic_gnn",
     "DualMSELoss",
     "PhysicsPINNLoss",
+    "AnchorLoss",
     "EarlyStopping",
     "train_gnn",
     "finetune_pinn",
@@ -41,7 +42,7 @@ def __getattr__(name: str):
     elif name in ["SeismicGNN", "SeismicGNN_3Layer", "load_seismic_gnn"]:
         from . import model
         return getattr(model, name)
-    elif name in ["DualMSELoss", "PhysicsPINNLoss"]:
+    elif name in ["DualMSELoss", "PhysicsPINNLoss", "AnchorLoss"]:
         from . import loss
         return getattr(loss, name)
     elif name in ["EarlyStopping", "train_gnn", "finetune_pinn"]:

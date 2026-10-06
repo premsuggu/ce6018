@@ -12,11 +12,12 @@ import torch.nn as nn
 from scipy.signal import savgol_filter
 
 import re
+import pandas as pd
 
 try:
-    from .attenuation import _predict_synthetic_grid
+    from .attenuation import _predict_synthetic_grid, _resolve_fault_mechanism
 except ImportError:
-    from attenuation import _predict_synthetic_grid
+    from attenuation import _predict_synthetic_grid, _resolve_fault_mechanism
 
 
 def _parse_period_seconds(period_cols: List[str]) -> np.ndarray:
@@ -32,6 +33,8 @@ def plot_sensitivity_spectra(
     model: nn.Module,
     norm_stats: Dict[str, torch.Tensor],
     period_cols: List[str],
+    fault_type: str = "representative",
+    df_data: Optional[pd.DataFrame] = None,
     smooth: bool = True,
     figsize: Tuple[int, int] = (15, 11),
     save_path: Optional[str] = None,
@@ -46,6 +49,18 @@ def plot_sensitivity_spectra(
     periods_sec = _parse_period_seconds(period_cols)
     fig, axes = plt.subplots(2, 2, figsize=figsize)
     axes = axes.flatten()
+
+    # Resolve base mechanism for Panels (a), (b), (c)
+    if df_data is not None:
+        ss_base, rs_base, nm_base = _resolve_fault_mechanism(fault_type, df_data)
+    elif fault_type.lower() in ("rs", "reverse"):
+        ss_base, rs_base, nm_base = 0.0, 1.0, 0.0
+    elif fault_type.lower() in ("nm", "normal"):
+        ss_base, rs_base, nm_base = 0.0, 0.0, 1.0
+    else:
+        ss_base, rs_base, nm_base = 1.0, 0.0, 0.0
+
+    mech_label = "RS" if rs_base > 0.5 else ("NM" if nm_base > 0.5 else "SS")
 
     def run_eval(feats: np.ndarray) -> np.ndarray:
         psa_lin, _ = _predict_synthetic_grid(model, feats, norm_stats)
@@ -62,17 +77,17 @@ def plot_sensitivity_spectra(
             return smoothed
         return psa_lin
 
-    # --- Panel (a): Varying Magnitude (Rjb=20 km, Vs30=760 m/s, SS) ---
+    # --- Panel (a): Varying Magnitude (Rjb=20 km, Vs30=760 m/s) ---
     ax = axes[0]
     mw_list = [5.0, 6.0, 6.8, 7.6]
     mw_colors = ["#2b83ba", "#abdda4", "#fdae61", "#d7191c"]
     feats_a = []
     for mw in mw_list:
-        feats_a.append([20.0, np.log(20.0), 760.0, np.log(760.0), mw, 1.0, 0.0, 0.0])
+        feats_a.append([20.0, np.log(20.0), 760.0, np.log(760.0), mw, ss_base, rs_base, nm_base])
     psa_a = run_eval(np.array(feats_a, dtype=np.float32))
     for i, (mw, col) in enumerate(zip(mw_list, mw_colors)):
         ax.plot(periods_sec, psa_a[i], color=col, linewidth=2.2, label=f"Mw = {mw:.1f}")
-    ax.set_title("(a) Magnitude Scaling (Rjb=20 km, Vs30=760 m/s)", fontweight='bold', fontsize=12)
+    ax.set_title(f"(a) Magnitude Scaling (Rjb=20 km, Vs30=760 m/s, {mech_label})", fontweight='bold', fontsize=12)
     ax.set_xlabel("Period T (s)", fontsize=11)
     ax.set_ylabel("PSA (g)", fontsize=11)
     ax.set_xscale('log')
@@ -80,17 +95,17 @@ def plot_sensitivity_spectra(
     ax.grid(True, which='both', linestyle='--', alpha=0.4)
     ax.legend(fontsize=10)
 
-    # --- Panel (b): Varying Distance (Mw=6.5, Vs30=760 m/s, SS) ---
+    # --- Panel (b): Varying Distance (Mw=6.5, Vs30=760 m/s) ---
     ax = axes[1]
     rjb_list = [5.0, 20.0, 50.0, 120.0]
     rjb_colors = ["#7b3294", "#c2a5cf", "#a6dba0", "#008837"]
     feats_b = []
     for r in rjb_list:
-        feats_b.append([r, np.log(r), 760.0, np.log(760.0), 6.5, 1.0, 0.0, 0.0])
+        feats_b.append([r, np.log(r), 760.0, np.log(760.0), 6.5, ss_base, rs_base, nm_base])
     psa_b = run_eval(np.array(feats_b, dtype=np.float32))
     for i, (r, col) in enumerate(zip(rjb_list, rjb_colors)):
         ax.plot(periods_sec, psa_b[i], color=col, linewidth=2.2, label=f"Rjb = {r:.0f} km")
-    ax.set_title("(b) Distance Decay (Mw=6.5, Vs30=760 m/s)", fontweight='bold', fontsize=12)
+    ax.set_title(f"(b) Distance Decay (Mw=6.5, Vs30=760 m/s, {mech_label})", fontweight='bold', fontsize=12)
     ax.set_xlabel("Period T (s)", fontsize=11)
     ax.set_ylabel("PSA (g)", fontsize=11)
     ax.set_xscale('log')
@@ -98,18 +113,18 @@ def plot_sensitivity_spectra(
     ax.grid(True, which='both', linestyle='--', alpha=0.4)
     ax.legend(fontsize=10)
 
-    # --- Panel (c): Varying Site Class / Vs30 (Mw=6.5, Rjb=20 km, SS) ---
+    # --- Panel (c): Varying Site Class / Vs30 (Mw=6.5, Rjb=20 km) ---
     ax = axes[2]
     vs_list = [150.0, 360.0, 760.0, 1100.0]
     vs_labels = ["150 m/s (Soil E)", "360 m/s (Soil C/D)", "760 m/s (Rock B/C)", "1100 m/s (Hard Rock B)"]
     vs_colors = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3"]
     feats_c = []
     for v in vs_list:
-        feats_c.append([20.0, np.log(20.0), v, np.log(v), 6.5, 1.0, 0.0, 0.0])
+        feats_c.append([20.0, np.log(20.0), v, np.log(v), 6.5, ss_base, rs_base, nm_base])
     psa_c = run_eval(np.array(feats_c, dtype=np.float32))
     for i, (v_lbl, col) in enumerate(zip(vs_labels, vs_colors)):
         ax.plot(periods_sec, psa_c[i], color=col, linewidth=2.2, label=v_lbl)
-    ax.set_title("(c) Site Amplification (Mw=6.5, Rjb=20 km)", fontweight='bold', fontsize=12)
+    ax.set_title(f"(c) Site Amplification (Mw=6.5, Rjb=20 km, {mech_label})", fontweight='bold', fontsize=12)
     ax.set_xlabel("Period T (s)", fontsize=11)
     ax.set_ylabel("PSA (g)", fontsize=11)
     ax.set_xscale('log')

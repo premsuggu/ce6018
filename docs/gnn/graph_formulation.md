@@ -44,9 +44,14 @@ where $R_{\text{earth}} = 6371.0\text{ km}$.
 
 ### Target Vectors
 * **PSA Target:** Natural log of pseudo-spectral accelerations:
-  $$\mathbf{y}_{\text{psa}, i} = \ln\left( \text{PSA}_i \right) \in \mathbb{R}^{106}$$
+  $$\mathbf{y}_{\text{psa}, i} = \ln\left( \text{PSA}_i \right) \in \mathbb{R}^{90} \quad (\text{or } \mathbb{R}^{106} \text{ on full NGA-West2})$$
+  Harmonized to the exact 90-period intersection ($T = 0.010\text{ s}$ to $4.000\text{ s}$) between NGA-West2 and the regional Indian catalog (`India_ResP.csv`).
 * **PGA Target:** Natural log of peak ground acceleration:
   $$\mathbf{y}_{\text{pga}, i} = \ln\left( \text{PGA}_i \right) \in \mathbb{R}^{1}$$
+
+> [!NOTE]
+> **Regional Himalayan Graph Compilation:**
+> For regional datasets without station latitude/longitude (`India_ResP.csv`), [`build_india_graphs`](../../src/gnn/dataset.py#L442) compiles spatial graphs by evaluating K-Nearest Neighbors on rupture distance space $[R_{jb}, R_{\text{epi}}]$ with edge attributes $[|\Delta R_{jb}|, |\Delta V_{s30}|, |\Delta R_{\text{epi}}|]$. Full details are documented in [transfer_learning.md](transfer_learning.md).
 
 ---
 

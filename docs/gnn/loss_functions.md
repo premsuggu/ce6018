@@ -18,21 +18,29 @@ flowchart TD
         D --> E[L2 Weight Decay Regularization: 1e-4]
     end
 
-    subgraph Stage 2: Physics Fine-Tuning [Stage 2: PINN Fine-Tuning]
-        F[Empirical Data Batch] --> G[L_data: DualMSELoss]
+    subgraph Stage 2: Physics & Transfer Fine-Tuning [Stage 2: Anchored PINN Fine-Tuning]
+        F[Empirical Regional Data Batch] --> G[L_data: DualMSELoss]
         H[Synthetic 3-Node Ring Graphs] --> I[PhysicsPINNLoss: L_phys]
-        I --> I1[Soil Amplification Loss: L_soil]
-        I --> I2[Fault Mechanism Loss: L_fault]
-        G & I --> J["L_total = L_data + α · L_phys  (α = 5.0)"]
+        I --> I1["Distance Decay Monotonicity: L_dist"]
+        I --> I2["Distance Curvature (No Hooks): L_curv"]
+        I --> I3["Magnitude Scaling Monotonicity: L_mag"]
+        I --> I4["Soil Impedance Amplification: L_site"]
+        I --> I5["Fault Mechanism Ordering: L_fault"]
+        K[Pre-trained NGA Source Weights] --> L[AnchorLoss: L_anchor]
+        G & I & L --> J["L_total = L_data + λ_phys · L_phys + λ_anchor · L_anchor"]
     end
 ```
 
 | Loss Component | Class / Function | Purpose | Target Variables | Mathematical Formulation |
 | :--- | :--- | :--- | :--- | :--- |
-| **Multi-Period PSA Loss** | [`DualMSELoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L12-L35) | Fit response spectra across periods | $\ln(\text{PSA})$ at 106 periods | $\frac{1}{B \cdot N_p} \sum (\hat{y}_{\text{psa}} - y_{\text{psa,scaled}})^2$ |
+| **Multi-Period PSA Loss** | [`DualMSELoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L12-L35) | Fit response spectra across periods | $\ln(\text{PSA})$ at 90 periods | $\frac{1}{B \cdot N_p} \sum (\hat{y}_{\text{psa}} - y_{\text{psa,scaled}})^2$ |
 | **Peak Ground Acceleration Loss** | [`DualMSELoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L12-L35) | Fit peak acceleration | $\ln(\text{PGA})$ | $\frac{1}{B} \sum (\hat{y}_{\text{pga}} - y_{\text{pga,scaled}})^2$ |
-| **Soil Impedance Loss** | [`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L37-L150) | Enforce soft soil > rock amplification | Extrapolation synthetic probes | $\text{ReLU}(\Delta \ln\text{PSA} + m_v) \cdot \mathbf{w}_{\text{period}}$ |
-| **Fault Mechanism Loss** | [`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L37-L150) | Enforce Reverse > Strike-Slip > Normal | Extrapolation synthetic probes | $\text{ReLU}(\Delta \ln\text{PSA} + m_f) \cdot \mathbf{w}_{\text{short}}$ |
+| **Distance Decay Loss** | [`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L63-L248) | Enforce strictly decreasing ground motion with distance | Synthetic distance grid | $\text{ReLU}(\ln Y_{i+1} - \ln Y_i + m_{\text{dist}})$ |
+| **Distance Curvature Loss** | [`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L63-L248) | Prevent upward far-field curling / hooks ($>100$ km) | Synthetic distance grid | $\text{ReLU}(\Delta^2 \ln Y)$ |
+| **Magnitude Scaling Loss** | [`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L63-L248) | Enforce strictly increasing ground motion with magnitude | Synthetic magnitude grid | $\text{ReLU}(\ln Y_{M_i} - \ln Y_{M_{i+1}} + m_{\text{mag}})$ |
+| **Soil Impedance Loss** | [`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L63-L248) | Enforce soft soil > rock amplification | Synthetic site probes | $\text{ReLU}(\ln Y_{\text{rock}} - \ln Y_{\text{soil}} + m_{\text{site}})$ |
+| **Fault Mechanism Loss** | [`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L63-L248) | Enforce Reverse $\ge$ Strike-Slip $\ge$ Normal | Synthetic mechanism probes | $\text{ReLU}(\Delta \ln Y + m_{\text{fault}})$ |
+| **Backbone Anchor Loss** | [`AnchorLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L37-L61) | Penalize drift from pre-trained source representations | Backbone weights (`conv1`, `conv2`) | $\frac{1}{N_\theta}\sum \|\theta_l - \theta_{l,\text{source}}\|^2$ |
 | **Weight Regularization** | `optim.Adam(weight_decay=1e-4)` | Suppress high-frequency weight wiggles | Network weight matrices | $\frac{\lambda}{2} \sum \|\mathbf{W}\|_2^2$ |
 
 ---
@@ -85,106 +93,120 @@ Each batch loss is scaled by `batch.num_nodes` so that each individual seismic r
 
 ---
 
-## 4. Level 3: Advanced Guide (Physics-Informed PINN Regularization)
+### 4. Level 3: Advanced Guide (Physics-Informed PINN & Anchor Regularization)
 
 ### Why Pure Empirical Training Can Violate Physics
-When a deep neural network is trained solely on data points ($\mathcal{L}_{\text{data}}$), it learns patterns only where data is abundant. In data-sparse domains (e.g., large magnitudes $M_w > 7.0$ combined with specific distances or rare soil conditions), empirical fitting can produce unphysical artifacts:
+When a deep neural network is trained solely on empirical data points ($\mathcal{L}_{\text{data}}$), it learns patterns only where data is abundant. In data-sparse domains (e.g., large magnitudes $M_w > 7.0$ combined with specific distances or rare soil conditions) or when transferring to small regional catalogs (e.g., 588 Himalayan records):
+* **Distance Anti-Decay:** Ground motion artificially increases or hooks upward at large distances ($R_{jb} > 100\text{ km}$).
+* **Magnitude Crossover:** Smaller earthquakes predicting higher ground shaking than larger earthquakes.
 * **Soil Inversions:** Soft soil predicting lower shaking than solid granite rock.
 * **Mechanism Inversions:** Normal faults predicting higher high-frequency shaking than compressional thrust faults.
+* **Catastrophic Forgetting:** Fine-tuning all 1.2M parameters on 356 training station records corrupts the general wave propagation features learned from NGA-West2.
 
-To prevent this, the [`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L37-L150) class enforces physical boundary conditions during fine-tuning ([`finetune_pinn`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/trainer.py#L146-L203)).
+To guarantee physical plausibility and preserve pre-trained knowledge, [`src/gnn/loss.py`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py) incorporates **Anchor Regularization** and a **5-term Vectorized Physics PINN Loss**.
 
-### The 3-Node Ring Topology Probe Mechanism
-Unlike standard feedforward networks (MLPs) where synthetic vectors can be evaluated independently, a Graph Neural Network requires an **adjacency graph structure** (`edge_index` and `edge_attr`) to run message-passing layers ([`NNConv`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/model.py#L57-L59)).
+---
 
-To probe the model's physics, [`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L64-L70) defines an isolated **3-node bidirectional ring graph**:
-* **Topology:** 3 nodes in a complete ring cycle: $0 \leftrightarrow 1$, $1 \leftrightarrow 2$, $2 \leftrightarrow 0$ (6 directed edges).
-* **Edge Attributes:** Set to the global dataset mean edge attributes $\mathbf{e}_{\text{mean}}$ (zero standard deviations in normalized space), representing a typical spatial station arrangement.
-* **Sampling Domain:** At each step, $N_{\text{syn}} = 16$ synthetic scenarios are drawn from extrapolation zones:
-  $$R_{jb} \sim \mathcal{U}(15.0, 30.0)\text{ km}, \quad M_w \sim \mathcal{U}(6.5, 7.5)$$
+### Term 1: Backbone Anchor Regularization ([`AnchorLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L37-L61))
+Inspired by Elastic Weight Consolidation (EWC), `AnchorLoss` penalizes drift of the spatial convolution weights away from the pre-trained NGA-West2 source model weights:
+
+$$\mathcal{L}_{\text{anchor}} = \frac{1}{N_\theta} \sum_{l \in \mathcal{M}} \|\theta_l - \theta_{l, \text{source}}\|^2$$
+
+where $\mathcal{M} = \{\text{conv1}, \text{conv2}, \text{edge\_nn1}, \text{edge\_nn2}\}$. This anchors the deep feature extractor while allowing readout heads to adapt to regional Himalayan ground motion scaling.
+
+---
+
+### The Vectorized 3-Node Ring Topology Probe Mechanism
+Unlike standard feedforward MLPs where synthetic feature vectors can be evaluated independently, a Graph Neural Network requires an **adjacency graph structure** (`edge_index` and `edge_attr`) to run message-passing layers ([`NNConv`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/model.py#L76-L77)).
+
+[`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L63-L248) constructs a vectorized batch of $K$ disconnected **3-node bidirectional ring graphs**:
+* **Topology:** 3 nodes per probe scenario arranged in a complete ring cycle: $0 \leftrightarrow 1$, $1 \leftrightarrow 2$, $2 \leftrightarrow 0$ (6 directed edges per scenario).
+* **Edge Attributes:** Set to the global training mean edge attributes $\mathbf{e}_{\text{mean}}$, representing a typical spatial station arrangement.
+* **Vectorized Pass:** All probe scenarios (distances, magnitudes, site conditions, mechanisms) are evaluated simultaneously in a single forward pass, providing a ~50× speedup compared to Python loops.
 
 ```
-     Node 0 (Station A)
-       /          \
-      /   e_mean   \
-     /              \
- Node 1 ------------ Node 2
-(Station B)  e_mean  (Station C)
+     Node 0 (Probe Station)
+        /          \
+       /   e_mean   \
+      /              \
+  Node 1 ------------ Node 2
+ (Station B)  e_mean  (Station C)
 ```
 
-### Physics Term 1: Soil Site Impedance & Amplification Loss
-* **Seismological Law:** Seismic shear waves travel through deep bedrock ($V_s \ge 1160\text{ m/s}$) into near-surface layers. When waves encounter softer soil ($V_{s30} = 120\text{ m/s}$), acoustic impedance decreases, trapping wave energy and causing resonance amplification:
-  $$\text{PSA}(V_{s30}=120) > \text{PSA}(V_{s30}=760) + m_{v1}$$
-  $$\text{PSA}(V_{s30}=760) > \text{PSA}(V_{s30}=1160) + m_{v2}$$
-* **Mathematical Penalty Formulation:**
-  Using the hinge-loss activation $\text{ReLU}(u) = \max(0, u)$:
-  $$\text{diff}_{v1} = \ln\text{PSA}_{760} - \ln\text{PSA}_{120} + m_{v1} \quad (m_{v1} = 0.01)$$
-  $$\text{diff}_{v2} = \ln\text{PSA}_{1160} - \ln\text{PSA}_{760} + m_{v2} \quad (m_{v2} = 0.005)$$
-  $$\mathcal{L}_{\text{soil}} = \frac{1}{N_{\text{periods}}} \sum_{p=1}^{N_{\text{periods}}} \left( \text{ReLU}(\text{diff}_{v1, p}) \cdot w_{\text{period}, p} + \text{ReLU}(\text{diff}_{v2, p}) \cdot w_{\text{period}, p} \right)$$
-* **Period Weighting ($\mathbf{w}_{\text{period}}$):**
-  Soil amplification is strongest at intermediate and long periods ($T \ge 0.5\text{s}$) where soil resonance periods lie:
-  $$\mathbf{w}_{\text{period}} = \text{linspace}(0.1, 1.0, 106)$$
-  This applies up to **10× higher penalty** at long periods compared to short periods.
+---
 
-### Physics Term 2: Fault Mechanism Ordering Loss
-* **Seismological Law:** Under tectonic plate motion:
-  1. **Reverse/Thrust (RS):** Compressive stress regimes generate higher dynamic stress drops, hanging-wall effects, and strong high-frequency radiation.
-  2. **Strike-Slip (SS):** Lateral shearing exhibits moderate stress drops.
-  3. **Normal (NM):** Extensional regimes release tectonic tension, typically generating lower high-frequency ground motions.
-  4. **Undetermined (UN):** Unclassified events.
-  Therefore: $\text{PSA}_{\text{RS}} > \text{PSA}_{\text{SS}} > \text{PSA}_{\text{NM}} > \text{PSA}_{\text{UN}}$.
-* **Mathematical Penalty Formulation:**
-  With margin $m_f = 0.15$:
-  $$\text{diff}_{f1} = \ln\text{PSA}_{\text{SS}} - \ln\text{PSA}_{\text{RS}} + m_f$$
-  $$\text{diff}_{f2} = \ln\text{PSA}_{\text{NM}} - \ln\text{PSA}_{\text{SS}} + m_f$$
-  $$\text{diff}_{f3} = \ln\text{PSA}_{\text{UN}} - \ln\text{PSA}_{\text{NM}} + m_f$$
-  $$\mathcal{L}_{\text{fault}} = \frac{1}{N_{\text{periods}}} \sum_{p=1}^{N_{\text{periods}}} \left( \text{ReLU}(\text{diff}_{f1, p}) + \text{ReLU}(\text{diff}_{f2, p}) + \text{ReLU}(\text{diff}_{f3, p}) \right) \cdot w_{\text{short}, p}$$
-* **Period Weighting ($\mathbf{w}_{\text{short}}$):**
-  Fault stress drop differences dominate at high frequencies / short periods ($T \le 0.2\text{s}$):
-  $$\mathbf{w}_{\text{short}} = \text{linspace}(3.0, 0.5, 106)$$
-  This applies up to **6× higher penalty** at short periods ($3.0$) than at long periods ($0.5$).
+### Term 2: Distance Decay Monotonicity Loss ($\mathcal{L}_{\text{dist}}$)
+* **Seismological Law:** Geometric wave spreading and anelastic attenuation require ground motion to strictly decrease with increasing rupture distance: $\frac{\partial \ln Y}{\partial R_{jb}} \le 0$.
+* **Probes:** Evaluated at $R_{jb} \in [5, 15, 30, 60, 120, 240]\text{ km}$ across $M_w \in [5.5, 6.5, 7.5]$.
+* **Penalty:**
+  $$\mathcal{L}_{\text{dist}} = \frac{1}{M \cdot D} \sum_{m} \sum_{i} \left[ \text{ReLU}\left(\ln\text{PSA}(R_{i+1}) - \ln\text{PSA}(R_i) + m_{\text{dist}}\right) + \text{ReLU}\left(\ln\text{PGA}(R_{i+1}) - \ln\text{PGA}(R_i) + m_{\text{dist}}\right) \right]$$
 
-### Total Hybrid Objective in Fine-Tuning
-During fine-tuning, the network updates its weights using:
+---
 
-$$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{data}} + \alpha \cdot \mathcal{L}_{\text{phys}} \quad \text{where } \alpha = 5.0$$
+### Term 3: Distance Decay Curvature Loss ($\mathcal{L}_{\text{curv}}$)
+* **Seismological Law:** In log-distance space, attenuation must exhibit convex curvature without upward inflection or hooks at large distances ($> 100\text{ km}$).
+* **Penalty:** Probes second differences $\Delta^2 \ln Y = (\ln Y_{i+2} - \ln Y_{i+1}) - (\ln Y_{i+1} - \ln Y_i)$:
+  $$\mathcal{L}_{\text{curv}} = \text{ReLU}\left( \Delta^2 \ln\text{PSA} \right) + \text{ReLU}\left( \Delta^2 \ln\text{PGA} \right)$$
+  Any positive second difference (upward concave bending) is penalized, eliminating far-field curling.
+
+---
+
+### Term 4: Magnitude Scaling Monotonicity Loss ($\mathcal{L}_{\text{mag}}$)
+* **Seismological Law:** At any fixed distance and site condition, larger rupture energy releases strictly higher ground motion: $\frac{\partial \ln Y}{\partial M_w} > 0$.
+* **Probes:** Evaluated at $M_w \in [4.5, 5.2, 6.0, 6.8, 7.6]$ across distances $R_{jb} \in [15, 50]\text{ km}$.
+* **Penalty:**
+  $$\mathcal{L}_{\text{mag}} = \frac{1}{D \cdot M} \sum_{d} \sum_{j} \left[ \text{ReLU}\left(\ln\text{PSA}(M_j) - \ln\text{PSA}(M_{j+1}) + m_{\text{mag}}\right) + \text{ReLU}\left(\ln\text{PGA}(M_j) - \ln\text{PGA}(M_{j+1}) + m_{\text{mag}}\right) \right]$$
+
+---
+
+### Term 5: Soil Impedance Amplification Loss ($\mathcal{L}_{\text{site}}$)
+* **Seismological Law:** Softer soils have lower acoustic shear wave impedance ($I = \rho V_s$), trapping seismic wave energy and amplifying ground shaking:
+  $$\text{PSA}(V_{s30}=150) > \text{PSA}(V_{s30}=360) > \text{PSA}(V_{s30}=760) > \text{PSA}(V_{s30}=1100)$$
+* **Penalty:**
+  $$\mathcal{L}_{\text{site}} = \sum_{k} \left[ \text{ReLU}\left(\ln\text{PSA}(V_{k+1}) - \ln\text{PSA}(V_k) + m_{\text{site}}\right) + \text{ReLU}\left(\ln\text{PGA}(V_{k+1}) - \ln\text{PGA}(V_k) + m_{\text{site}}\right) \right]$$
+
+---
+
+### Term 6: Fault Mechanism Ordering Loss ($\mathcal{L}_{\text{fault}}$)
+* **Seismological Law:** Compressional tectonic regimes have higher dynamic stress drops and hanging-wall effects than extensional regimes:
+  $$\text{PSA}_{\text{Reverse}} \ge \text{PSA}_{\text{Strike-Slip}} \ge \text{PSA}_{\text{Normal}}$$
+* **Penalty:**
+  $$\text{diff}_{f1} = \ln Y_{\text{SS}} - \ln Y_{\text{RS}} + m_{\text{fault}}, \quad \text{diff}_{f2} = \ln Y_{\text{NM}} - \ln Y_{\text{SS}} + m_{\text{fault}}$$
+  $$\mathcal{L}_{\text{fault}} = \text{ReLU}(\text{diff}_{f1}) + \text{ReLU}(\text{diff}_{f2})$$
+
+---
+
+### Combined Total Objective in Fine-Tuning
+During Stage 2 fine-tuning, the network updates its weights using:
+
+$$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{DualMSE}} + (\lambda_{\text{phys}} \cdot \mathcal{L}_{\text{PINN}}) + (\lambda_{\text{anchor}} \cdot \mathcal{L}_{\text{anchor}})$$
+
+where $\lambda_{\text{phys}} = 0.20$, $\lambda_{\text{anchor}} = 2.0$, and:
+$$\mathcal{L}_{\text{PINN}} = w_{\text{dist}} \left( \mathcal{L}_{\text{dist}} + 0.5 \mathcal{L}_{\text{curv}} \right) + w_{\text{mag}} \mathcal{L}_{\text{mag}} + w_{\text{site}} \mathcal{L}_{\text{site}} + w_{\text{fault}} \mathcal{L}_{\text{fault}}$$
 
 ---
 
 ## 5. Level 4: Attenuation Curve Smoothness & Regularization Analysis
 
-### Does the GNN Have an Explicit Curve-Smoothing Regularization Term?
-**No.** In the current GNN codebase ([`src/gnn/loss.py`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py)), there is **no explicit mathematical penalty term** for attenuation curve roughness, monotonicity ($\frac{\partial y}{\partial R} \le 0$), or curvature convexity ($\frac{\partial^2 y}{\partial (\ln R)^2} \ge 0$).
+### Explicit vs. Implicit Regularization in the Seismic GNN
+In earlier versions of the GNN, attenuation smoothness relied solely on implicit network properties ($L_2$ weight decay, mean neighborhood reduction, and logarithmic input features). While effective on the massive NGA-West2 dataset, fine-tuning on the small regional Himalayan catalog (356 training station records) exposed limitations: without explicit constraints, the unanchored model developed far-field anti-decay hooks beyond 100 km.
 
-### Comparison: TabNet vs. Seismic GNN
-In the legacy TabNet model ([`docs/legacy_docs/physics_finetuning_guide.md`](file:///C:/Users/suggu/Projects/ce6018/docs/legacy_docs/physics_finetuning_guide.md)), attenuation smoothness was enforced explicitly via finite-difference penalties:
+The current Seismic GNN solves this definitively by combining **explicit mathematical penalties** with **implicit regularizers**:
 
-$$\mathcal{L}_{\text{decay}}^{\text{TabNet}} = \sum_i \text{ReLU}\left( y(R_{i+1}) - y(R_i) \right)^2 \quad (\text{penalized if shaking increased with distance})$$
+1. **Explicit Monotonicity and Curvature Penalties ($\mathcal{L}_{\text{dist}}, \mathcal{L}_{\text{curv}}$):**
+   Active during Stage 2 fine-tuning, these terms penalize any positive distance slope ($\frac{\partial Y}{\partial R_{jb}} > 0$) or upward curvature ($\Delta^2 \ln Y > 0$), strictly eliminating far-field hooks out to 300 km.
 
-$$\mathcal{L}_{\text{convex}}^{\text{TabNet}} = \sum_i \text{ReLU}\left( -\Delta^2 y \right)^2 \quad (\text{penalized if log-log curve bowed concavely})$$
+2. **Elastic Backbone Anchoring ($\mathcal{L}_{\text{anchor}}$):**
+   Bounds spatial convolution drift ($\|\theta - \theta_{\text{source}}\|^2$), retaining the smooth wave propagation manifold learned from 21,540 global NGA-West2 records.
 
-In the Seismic GNN, `PhysicsPINNLoss` focuses strictly on **cross-scenario ordering** (soil impedance and fault mechanism) rather than distance derivatives.
+3. **$L_2$ Weight Decay (Tikhonov Regularization):**
+   Weight decay ($10^{-4}$ on readout heads, $10^{-3}$ on backbone) limits the network's Lipschitz constant, preventing high-frequency local oscillations.
 
-### Why Are the GNN Attenuation Curves Naturally Smooth?
-Even without an explicit derivative penalty, the GNN generates exceptionally smooth, non-oscillating attenuation curves. This smoothness emerges from **four implicit regularization mechanisms**:
+4. **Spatial Graph Aggregation Low-Pass Filtering (`aggr='mean'`):**
+   Neighborhood averaging over $k=4$ nearest stations acts as a spatial low-pass filter, maintaining spatial continuity across neighboring sites.
 
-1. **$L_2$ Weight Decay (Tikhonov Regularization):**
-   In [`src/gnn/trainer.py`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/trainer.py#L47), the Adam optimizer is configured with:
-   $$\text{weight\_decay} = 10^{-4}$$
-   This adds an implicit penalty $\frac{\lambda}{2} \sum \|\mathbf{W}\|_2^2$ to the loss. By shrinking weight magnitudes, weight decay strictly bounds the network's **Lipschitz constant** ($L = \sup \|\nabla_x f(x)\|$), mathematically preventing rapid local wiggles or high-frequency oscillations.
-
-2. **Spatial Graph Aggregation Low-Pass Filtering (`aggr='mean'`):**
-   In [`src/gnn/model.py`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/model.py#L57-L58), each `NNConv` message-passing layer aggregates messages from neighbor stations using mean reduction:
-   $$h_i^{(l+1)} = \text{ReLU}\left( \Theta_{\text{root}} h_i^{(l)} + \frac{1}{|\mathcal{N}(i)|} \sum_{j \in \mathcal{N}(i)} \mathbf{M}(e_{ij}) h_j^{(l)} \right)$$
-   Neighborhood averaging acts as a **spatial low-pass filter**, attenuating local noise across stations and enforcing spatial continuity.
-
-3. **Dual Logarithmic Input Engineering:**
-   The 8D node features provide both linear and natural log representations:
-   $$\mathbf{x} = \left[ R_{jb}, \ln(R_{jb}), V_{s30}, \ln(V_{s30}), M_w, \text{fault}_{\text{SS}}, \text{fault}_{\text{RS}}, \text{fault}_{\text{NM}} \right]$$
-   Because seismic geometric wave spreading decays as $\sim 1/R$ (which is strictly linear in $\ln R$), providing $\ln(R_{jb})$ allows the network's linear layers to represent natural attenuation decay without having to synthesize steep non-linear polynomial activations.
-
-4. **Continuous Piecewise-Linear Activations (`ReLU`):**
-   The Edge MLPs and convolution layers use `ReLU` activations followed by linear readout projections. Unlike high-degree polynomials or radial basis functions (RBFs) which can produce Runge's phenomenon (wild edge oscillations), piecewise linear layers maintain monotonic trends across wide distance intervals.
+5. **Empirical Median Site Condition Evaluation:**
+   Parametric evaluation curves are dynamically evaluated at the median $V_{s30}$ of the actual records within each site bin, ensuring that theoretical curves align with observed acoustic impedance scatter.
 
 ---
 

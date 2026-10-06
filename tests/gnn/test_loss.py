@@ -1,11 +1,11 @@
 """
-Unit tests for DualMSELoss and PhysicsPINNLoss.
+Unit tests for DualMSELoss, AnchorLoss, and PhysicsPINNLoss.
 """
 
 import pytest
 import torch
 
-from src.gnn.loss import DualMSELoss
+from src.gnn.loss import DualMSELoss, AnchorLoss
 
 
 def test_dual_mse_loss():
@@ -24,9 +24,29 @@ def test_dual_mse_loss():
     # Test non-zero error
     psa_pred_err = torch.tensor([[2.0, 3.0]], dtype=torch.float32)
     total_loss, loss_psa, loss_pga = criterion(psa_pred_err, psa_true, pga_pred, pga_true)
-    # loss_psa = mean((1^2 + 1^2)) = 1.0, loss_pga = 0.0 -> total = 1.0
     assert pytest.approx(loss_psa.item()) == 1.0
     assert pytest.approx(total_loss.item()) == 1.0
+
+
+def test_anchor_loss():
+    pyg = pytest.importorskip("torch_geometric")
+    from src.gnn.model import SeismicGNN
+
+    source_model = SeismicGNN(node_in=8, edge_dim=3, hidden1=16, hidden2=8, num_outputs=5)
+    target_model = SeismicGNN(node_in=8, edge_dim=3, hidden1=16, hidden2=8, num_outputs=5)
+
+    anchor_fn = AnchorLoss(source_model, modules=['conv1', 'conv2', 'edge_nn1', 'edge_nn2'])
+
+    # With identical weights, anchor loss should be zero
+    target_model.load_state_dict(source_model.state_dict())
+    loss_val = anchor_fn(target_model)
+    assert pytest.approx(loss_val.item()) == 0.0
+
+    # Modify target weight
+    with torch.no_grad():
+        target_model.conv1.bias.add_(1.0)
+    loss_val_shifted = anchor_fn(target_model)
+    assert loss_val_shifted.item() > 0.0
 
 
 def test_physics_pinn_loss_mock():
@@ -38,7 +58,7 @@ def test_physics_pinn_loss_mock():
     y_std = torch.ones(5)
     e_mean = torch.zeros(3)
 
-    pinn_loss = PhysicsPINNLoss(y_mean, y_std, e_mean, n_syn=4)
+    pinn_loss = PhysicsPINNLoss(y_mean, y_std, e_mean)
     model = SeismicGNN(node_in=8, edge_dim=3, hidden1=16, hidden2=8, num_outputs=5)
 
     loss_val = pinn_loss(model)

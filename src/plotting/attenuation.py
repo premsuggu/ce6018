@@ -33,8 +33,8 @@ VS30_BINS = [
 def _resolve_fault_mechanism(
     fault_type: str,
     df_data: pd.DataFrame,
-    mw_lo: float = 5.0,
-    mw_hi: float = 8.0,
+    mw_lo: float = 3.0,
+    mw_hi: float = 9.0,
 ) -> Tuple[float, float, float]:
     """
     Resolves fault mechanism mixture weights [fault_SS, fault_RS, fault_NM].
@@ -174,7 +174,13 @@ def plot_attenuation_psa(
         for col_idx, v_info in enumerate(VS30_BINS):
             ax = axes[row_idx, col_idx]
             v_mask = v_info["mask_fn"](df_data)
-            eval_vs30 = v_info["eval_vs30"]
+            sub_v = df_data[v_mask]
+            if vs30_fixed is not None:
+                eval_vs30 = vs30_fixed
+            elif len(sub_v) > 0 and "Vs30" in sub_v.columns and sub_v["Vs30"].notna().any():
+                eval_vs30 = float(sub_v["Vs30"].median())
+            else:
+                eval_vs30 = v_info["eval_vs30"]
 
             # 1. Scatter recorded empirical data within this Vs30 site class binned by Mw
             for m_info in MW_SCATTER_BINS:
@@ -195,12 +201,12 @@ def plot_attenuation_psa(
                     zorder=2,
                 )
 
+            # Resolve consistent reference fault mechanism for parametric curves
+            ss_val, rs_val, nm_val = _resolve_fault_mechanism(fault_type, df_data)
+
             # 2. Plot model attenuation curves for this specific Vs30 condition
             for c_info in CURVE_SPECS:
                 mw_val = c_info["mw"]
-                ss_val, rs_val, nm_val = _resolve_fault_mechanism(
-                    fault_type, df_data, c_info.get("m_lo", mw_val - 0.5), c_info.get("m_hi", mw_val + 0.5)
-                )
                 x_syn = np.column_stack([
                     rjb_sweep,
                     np.log(rjb_sweep),
@@ -284,7 +290,13 @@ def plot_attenuation_pga(
     for col_idx, v_info in enumerate(VS30_BINS):
         ax = axes[col_idx]
         v_mask = v_info["mask_fn"](df_data)
-        eval_vs30 = v_info["eval_vs30"]
+        sub_v = df_data[v_mask]
+        if vs30_fixed is not None:
+            eval_vs30 = vs30_fixed
+        elif len(sub_v) > 0 and "Vs30" in sub_v.columns and sub_v["Vs30"].notna().any():
+            eval_vs30 = float(sub_v["Vs30"].median())
+        else:
+            eval_vs30 = v_info["eval_vs30"]
 
         # 1. Scatter recorded empirical data within this Vs30 site class
         for m_info in MW_SCATTER_BINS:
@@ -305,12 +317,12 @@ def plot_attenuation_pga(
                 zorder=2,
             )
 
+        # Resolve consistent reference fault mechanism for parametric curves
+        ss_val, rs_val, nm_val = _resolve_fault_mechanism(fault_type, df_data)
+
         # 2. Predicted parametric curves for standard magnitudes Mw = [5.5, 6.5, 7.5]
         for c_info in CURVE_SPECS:
             mw_val = c_info["mw"]
-            ss_val, rs_val, nm_val = _resolve_fault_mechanism(
-                fault_type, df_data, c_info.get("m_lo", mw_val - 0.5), c_info.get("m_hi", mw_val + 0.5)
-            )
             x_syn = np.column_stack([
                 rjb_sweep,
                 np.log(rjb_sweep),

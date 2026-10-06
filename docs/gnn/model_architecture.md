@@ -73,7 +73,7 @@ $$\mathbf{z}_i = \left[ \mathbf{h}_i^{(2)} \,\|\, \mathbf{x}_{\text{norm}, i} \r
 the readout heads retain direct access to the local site velocity and station distance alongside the neighborhood-aggregated spatial context.
 
 ### D. Dual Readout Heads
-* **PSA Readout:** $\mathbb{R}^{136} \rightarrow \mathbb{R}^{64} \rightarrow \mathbb{R}^{\text{NUM\_PERIODS}}$ (106 spectral periods).
+* **PSA Readout:** $\mathbb{R}^{136} \rightarrow \mathbb{R}^{64} \rightarrow \mathbb{R}^{\text{NUM\_PERIODS}}$ (90 harmonized spectral periods from $T = 0.010\text{ s}$ to $4.000\text{ s}$ for transfer compatibility, or 106/111 on full NGA-West2).
 * **PGA Readout:** $\mathbb{R}^{136} \rightarrow \mathbb{R}^{32} \rightarrow \mathbb{R}^1$ (Peak Ground Acceleration).
 
 ### E. Smooth Activation Functions (`SiLU` / Swish)

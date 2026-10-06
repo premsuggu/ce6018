@@ -1,9 +1,9 @@
 """
 Loss functions and Physics-Informed Neural Network (PINN) regularization for GNN.
-Reference: Cell 5 & Cell 11 of others/gnn/GNN.ipynb.
+Reference: Cell 5 & Cell 11 of others/gnn/GNN.ipynb and physics-informed transfer learning.
 """
 
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -34,12 +34,42 @@ class DualMSELoss(nn.Module):
         return total_loss, loss_psa, loss_pga
 
 
+class AnchorLoss(nn.Module):
+    """
+    Elastic Weight Consolidation / Anchor Loss against pre-trained reference model weights.
+    Penalizes drift from pre-trained representations to prevent catastrophic forgetting
+    when fine-tuning on small regional catalogs (e.g. Himalaya).
+    """
+
+    def __init__(self, reference_model: nn.Module, modules: Optional[List[str]] = None):
+        super().__init__()
+        self.ref_params = {}
+        for name, param in reference_model.named_parameters():
+            if modules is None or any(m in name for m in modules):
+                self.ref_params[name] = param.detach().clone()
+
+    def forward(self, current_model: nn.Module) -> torch.Tensor:
+        device = next(current_model.parameters()).device
+        loss = torch.tensor(0.0, device=device)
+        total_elements = 0
+        for name, param in current_model.named_parameters():
+            if name in self.ref_params:
+                ref = self.ref_params[name].to(param.device)
+                loss = loss + torch.sum((param - ref) ** 2)
+                total_elements += param.numel()
+        return loss / max(total_elements, 1)
+
+
 class PhysicsPINNLoss(nn.Module):
     """
-    Physics-Informed Regularization Loss for Seismic GNN.
-    Evaluates synthetic scenarios using a 3-node ring topology graph to enforce:
-    1. Site Class Amplification: Soft soil (Vs30=120) > Rock (Vs30=760) > Hard rock (Vs30=1160).
-    2. Fault Mechanism Ordering: Reverse (RS) > Strike-Slip (SS) > Normal (NM) on short periods.
+    Comprehensive Physics-Informed Regularization Loss for Seismic GNN.
+    Evaluates synthetic scenarios on a standardized ring topology graph in a single
+    vectorized pass to enforce:
+    1. Multi-Soil Distance Decay Monotonicity: d(ln Y)/d(Rjb) <= 0 across all Vs30 classes.
+    2. Curvature / Anti-Hook Regularization: d^2(ln Y)/d(Rjb)^2 >= 0 (no upward hooks at far distances).
+    3. Multi-Distance Magnitude Monotonicity: d(ln Y)/d(Mw) > 0 across near, intermediate, and far distances.
+    4. Extended Site Class Impedance Amplification: ln Y(Vs30_low) > ln Y(Vs30_high) (150 to 1500 m/s).
+    5. Fault Mechanism Ordering: Reverse (RS) >= Strike-Slip (SS) >= Normal (NM) across multiple distances.
     """
 
     def __init__(
@@ -47,103 +77,192 @@ class PhysicsPINNLoss(nn.Module):
         y_mean: torch.Tensor,
         y_std: torch.Tensor,
         e_mean: torch.Tensor,
-        n_syn: int = 16,
-        margin_v1: float = 0.01,
-        margin_v2: float = 0.005,
-        margin_f: float = 0.15,
+        y_pga_mean: Optional[torch.Tensor] = None,
+        y_pga_std: Optional[torch.Tensor] = None,
+        margin_dist: float = 0.01,
+        margin_mag: float = 0.03,
+        margin_site: float = 0.03,
+        margin_fault: float = 0.10,
+        weight_dist: float = 2.0,
+        weight_curv: float = 1.0,
+        weight_mag: float = 2.0,
+        weight_site: float = 2.0,
+        weight_fault: float = 5.0,
+        **kwargs,
     ):
         super().__init__()
         self.register_buffer('y_mean', y_mean)
         self.register_buffer('y_std', y_std)
         self.register_buffer('e_mean', e_mean)
-        self.n_syn = n_syn
-        self.margin_v1 = margin_v1
-        self.margin_v2 = margin_v2
-        self.margin_f = margin_f
+        self.register_buffer('y_pga_mean', y_pga_mean if y_pga_mean is not None else y_mean[0:1])
+        self.register_buffer('y_pga_std', y_pga_std if y_pga_std is not None else y_std[0:1])
 
-        # 3-node ring topology graph for evaluating isolated station scenarios
-        # Edge indices for complete bidirectional ring: 0<->1, 1<->2, 2<->0
-        self.register_buffer(
-            'ring_edge_index',
-            torch.tensor([[0, 1, 1, 2, 2, 0],
-                          [1, 0, 2, 1, 0, 2]], dtype=torch.long)
-        )
+        self.margin_dist = margin_dist
+        self.margin_mag = margin_mag
+        self.margin_site = margin_site
+        self.margin_fault = margin_fault
+
+        self.weight_dist = weight_dist
+        self.weight_curv = weight_curv
+        self.weight_mag = weight_mag
+        self.weight_site = weight_site
+        self.weight_fault = weight_fault
+
+    def _eval_nodes(
+        self,
+        model: nn.Module,
+        feats: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Vectorized evaluation of [K, 8] synthetic feature nodes on K disconnected
+        3-node ring topology subgraphs using dataset mean edge attributes.
+        """
+        K = feats.shape[0]
+        device = feats.device
+
+        # Repeat each node 3 times: [3*K, 8]
+        x_expanded = feats.repeat_interleave(3, dim=0)
+
+        # Ring edges for K disconnected 3-node subgraphs
+        ring_base = torch.tensor([[0, 1, 1, 2, 2, 0],
+                                  [1, 0, 2, 1, 0, 2]], dtype=torch.long, device=device)
+        offsets = (torch.arange(K, device=device) * 3).view(-1, 1, 1)
+        edge_index = (ring_base.unsqueeze(0) + offsets).permute(1, 0, 2).reshape(2, -1)
+        edge_attr = self.e_mean.to(device).unsqueeze(0).expand(edge_index.shape[1], -1)
+
+        psa_p, pga_p = model(x_expanded, edge_index, edge_attr)
+        idx = torch.arange(0, 3 * K, 3, device=device)
+
+        # Denormalize to natural log space
+        psa_log = (psa_p[idx] * self.y_std.to(device)) + self.y_mean.to(device)
+        pga_log = (pga_p[idx] * self.y_pga_std.to(device)) + self.y_pga_mean.to(device)
+        return psa_log, pga_log
 
     def forward(self, model: nn.Module) -> torch.Tensor:
         device = self.y_mean.device
 
-        # Randomly sample within extrapolation boundaries
-        Rjb_syn = torch.empty(self.n_syn, device=device).uniform_(15.0, 30.0)
-        Mw_syn = torch.empty(self.n_syn, device=device).uniform_(6.5, 7.5)
+        # ------------------------------------------------------------------
+        # 1. Multi-Soil Distance Decay Monotonicity & Anti-Hook Curvature Probes
+        # ------------------------------------------------------------------
+        dists = [5.0, 15.0, 30.0, 60.0, 120.0, 200.0, 300.0]
+        mws_dist = [5.5, 6.5, 7.5]
+        vs_dist = [270.0, 480.0, 760.0, 1100.0]
+        feats_dist = []
+        for v in vs_dist:
+            for mw in mws_dist:
+                for r in dists:
+                    feats_dist.append([
+                        r, torch.log(torch.tensor(r)).item(),
+                        v, torch.log(torch.tensor(v)).item(),
+                        mw, 0.0, 1.0, 0.0
+                    ])
 
-        def build_x(vs_val: float, fault_type: Optional[str] = None) -> torch.Tensor:
-            x = torch.zeros(self.n_syn, 8, device=device)
-            x[:, 0] = Rjb_syn
-            x[:, 1] = torch.log(Rjb_syn)
-            vs_t = torch.full((self.n_syn,), vs_val, device=device)
-            x[:, 2] = vs_t
-            x[:, 3] = torch.log(vs_t)
-            x[:, 4] = Mw_syn
+        feats_dist_t = torch.tensor(feats_dist, dtype=torch.float32, device=device)
+        psa_d, pga_d = self._eval_nodes(model, feats_dist_t)
+        psa_d = psa_d.view(len(vs_dist), len(mws_dist), len(dists), -1)
+        pga_d = pga_d.view(len(vs_dist), len(mws_dist), len(dists), -1)
 
-            if fault_type is None:
-                faults_idx = torch.randint(0, 4, (self.n_syn,), device=device)
-                x[:, 5] = (faults_idx == 0).float()  # SS
-                x[:, 6] = (faults_idx == 1).float()  # RS
-                x[:, 7] = (faults_idx == 2).float()  # NM
-            else:
-                x[:, 5] = float(fault_type == 'SS')
-                x[:, 6] = float(fault_type == 'RS')
-                x[:, 7] = float(fault_type == 'NM')
-            return x
+        # Monotonicity: ln Y(R_{i+1}) <= ln Y(R_i)
+        diff_psa_d = psa_d[:, :, 1:, :] - psa_d[:, :, :-1, :] + self.margin_dist
+        diff_pga_d = pga_d[:, :, 1:, :] - pga_d[:, :, :-1, :] + self.margin_dist
+        loss_dist = F.relu(diff_psa_d).mean() + F.relu(diff_pga_d).mean()
 
-        x_soft120 = build_x(120.0)
-        x_rock760 = build_x(760.0)
-        x_hard1160 = build_x(1160.0)
+        # Curvature: (Y_{i+2} - Y_{i+1}) - (Y_{i+1} - Y_i) > 0 implies upward hook / convex bend
+        curv_psa = (psa_d[:, :, 2:, :] - psa_d[:, :, 1:-1, :]) - (psa_d[:, :, 1:-1, :] - psa_d[:, :, :-2, :])
+        curv_pga = (pga_d[:, :, 2:, :] - pga_d[:, :, 1:-1, :]) - (pga_d[:, :, 1:-1, :] - pga_d[:, :, :-2, :])
+        loss_curv = F.relu(curv_psa).mean() + F.relu(curv_pga).mean()
 
-        x_fault_SS = build_x(760.0, fault_type='SS')
-        x_fault_RS = build_x(760.0, fault_type='RS')
-        x_fault_NM = build_x(760.0, fault_type='NM')
-        x_fault_UN = build_x(760.0, fault_type='UN')
+        # ------------------------------------------------------------------
+        # 2. Multi-Distance & Multi-Soil Magnitude Scaling Monotonicity Probes
+        # ------------------------------------------------------------------
+        mag_mws = [4.5, 5.2, 6.0, 6.8, 7.6]
+        mag_dists = [15.0, 50.0, 120.0, 220.0, 300.0]
+        mag_vs = [270.0, 760.0]
+        feats_mag = []
+        for v in mag_vs:
+            for r in mag_dists:
+                for mw in mag_mws:
+                    feats_mag.append([
+                        r, torch.log(torch.tensor(r)).item(),
+                        v, torch.log(torch.tensor(v)).item(),
+                        mw, 0.0, 1.0, 0.0
+                    ])
 
-        ring_edge_index = self.ring_edge_index.to(device)
-        e_mean_val = self.e_mean.to(device).unsqueeze(0).expand(6, -1)
-        num_periods = len(self.y_mean)
-        period_weights = torch.linspace(0.1, 1.0, num_periods, device=device)
-        short_period_weights = torch.linspace(3.0, 0.5, num_periods, device=device)
+        feats_mag_t = torch.tensor(feats_mag, dtype=torch.float32, device=device)
+        psa_m, pga_m = self._eval_nodes(model, feats_mag_t)
+        psa_m = psa_m.view(len(mag_vs), len(mag_dists), len(mag_mws), -1)
+        pga_m = pga_m.view(len(mag_vs), len(mag_dists), len(mag_mws), -1)
 
-        loss_phys_accum = torch.tensor(0.0, device=device)
+        # Monotonicity: ln Y(Mw_i) <= ln Y(Mw_{i+1}) -> diff = Y_i - Y_{i+1} + margin
+        diff_psa_m = psa_m[:, :, :-1, :] - psa_m[:, :, 1:, :] + self.margin_mag
+        diff_pga_m = pga_m[:, :, :-1, :] - pga_m[:, :, 1:, :] + self.margin_mag
+        loss_mag = F.relu(diff_psa_m).mean() + F.relu(diff_pga_m).mean()
 
-        for i in range(self.n_syn):
-            def get_log_psa(x_feat: torch.Tensor) -> torch.Tensor:
-                x_3 = x_feat.unsqueeze(0).expand(3, -1)
-                psa_pred, _ = model(x_3, ring_edge_index, e_mean_val)
-                return (psa_pred[0] * self.y_std) + self.y_mean
+        # ------------------------------------------------------------------
+        # 3. Multi-Distance Site Class Amplification Probes (Soft Soil > Hard Rock)
+        # ------------------------------------------------------------------
+        vs_vals = [150.0, 270.0, 480.0, 760.0, 1068.0, 1500.0]
+        site_dists = [15.0, 50.0, 150.0]
+        feats_site = []
+        for r in site_dists:
+            for v in vs_vals:
+                feats_site.append([
+                    r, torch.log(torch.tensor(r)).item(),
+                    v, torch.log(torch.tensor(v)).item(),
+                    6.5, 0.0, 1.0, 0.0
+                ])
 
-            log_psa_120 = get_log_psa(x_soft120[i])
-            log_psa_760 = get_log_psa(x_rock760[i])
-            log_psa_1160 = get_log_psa(x_hard1160[i])
+        feats_site_t = torch.tensor(feats_site, dtype=torch.float32, device=device)
+        psa_s, pga_s = self._eval_nodes(model, feats_site_t)
+        psa_s = psa_s.view(len(site_dists), len(vs_vals), -1)
+        pga_s = pga_s.view(len(site_dists), len(vs_vals), -1)
 
-            log_psa_SS = get_log_psa(x_fault_SS[i])
-            log_psa_RS = get_log_psa(x_fault_RS[i])
-            log_psa_NM = get_log_psa(x_fault_NM[i])
-            log_psa_UN = get_log_psa(x_fault_UN[i])
+        # As Vs30 increases, ground motion must decrease
+        diff_psa_s = psa_s[:, 1:, :] - psa_s[:, :-1, :] + self.margin_site
+        diff_pga_s = pga_s[:, 1:, :] - pga_s[:, :-1, :] + self.margin_site
+        loss_site = (F.relu(diff_psa_s) ** 2).mean() + (F.relu(diff_pga_s) ** 2).mean()
 
-            # Soil amplification penalties: softer soil must yield higher PSA than harder rock
-            diff_v1 = log_psa_760 - log_psa_120 + self.margin_v1
-            diff_v2 = log_psa_1160 - log_psa_760 + self.margin_v2
+        # ------------------------------------------------------------------
+        # 4. Multi-Distance & Multi-Soil Fault Mechanism Ordering Probes (Reverse >= Strike-Slip >= Normal)
+        # ------------------------------------------------------------------
+        mechs = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]  # RS, SS, NM
+        fault_dists = [10.0, 30.0, 100.0]
+        fault_vs = [270.0, 760.0]
+        feats_f = []
+        for v in fault_vs:
+            for r in fault_dists:
+                for ss, rs, nm in mechs:
+                    feats_f.append([
+                        r, torch.log(torch.tensor(r)).item(),
+                        v, torch.log(torch.tensor(v)).item(),
+                        6.5, ss, rs, nm
+                    ])
 
-            weighted_diff_v1 = F.relu(diff_v1) * period_weights
-            weighted_diff_v2 = F.relu(diff_v2) * period_weights
+        feats_f_t = torch.tensor(feats_f, dtype=torch.float32, device=device)
+        psa_f, pga_f = self._eval_nodes(model, feats_f_t)
+        psa_f = psa_f.view(len(fault_vs) * len(fault_dists), len(mechs), -1)
+        pga_f = pga_f.view(len(fault_vs) * len(fault_dists), len(mechs), -1)
 
-            # Mechanism ordering penalties: Reverse > Strike-Slip > Normal
-            diff_f1 = log_psa_SS - log_psa_RS + self.margin_f
-            diff_f2 = log_psa_NM - log_psa_SS + self.margin_f
-            diff_f3 = log_psa_UN - log_psa_NM + self.margin_f
+        # Reverse >= Strike-Slip and Strike-Slip >= Normal
+        diff_f1_psa = psa_f[:, 1, :] - psa_f[:, 0, :] + self.margin_fault
+        diff_f2_psa = psa_f[:, 2, :] - psa_f[:, 1, :] + self.margin_fault
+        diff_f1_pga = pga_f[:, 1, :] - pga_f[:, 0, :] + self.margin_fault
+        diff_f2_pga = pga_f[:, 2, :] - pga_f[:, 1, :] + self.margin_fault
 
-            loss_f_weighted = (F.relu(diff_f1) + F.relu(diff_f2) + F.relu(diff_f3)) * short_period_weights
+        loss_fault = (
+            (F.relu(diff_f1_psa) ** 2 + F.relu(diff_f1_psa)).mean() +
+            (F.relu(diff_f2_psa) ** 2 + F.relu(diff_f2_psa)).mean() +
+            (F.relu(diff_f1_pga) ** 2 + F.relu(diff_f1_pga)).mean() +
+            (F.relu(diff_f2_pga) ** 2 + F.relu(diff_f2_pga)).mean() +
+            F.relu(diff_f1_psa).max() + F.relu(diff_f2_psa).max()
+        )
 
-            loss_phys_accum = loss_phys_accum + (
-                weighted_diff_v1.mean() + weighted_diff_v2.mean() + loss_f_weighted.mean()
-            )
-
-        return loss_phys_accum / self.n_syn
+        # Combined Physical Loss
+        total_pinn = (
+            (self.weight_dist * loss_dist) +
+            (self.weight_curv * loss_curv) +
+            (self.weight_mag * loss_mag) +
+            (self.weight_site * loss_site) +
+            (self.weight_fault * loss_fault)
+        )
+        return total_pinn

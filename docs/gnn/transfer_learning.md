@@ -93,17 +93,53 @@ The pre-trained NGA model is evaluated directly on the Himalayan test set withou
 - **Objective:** Quickly calibrate the output scaling and regional ground motion offset without corrupting the deep spatial feature representations.
 - **Optimizer:** Adam ($\text{lr} = 10^{-3}$, weight decay $= 10^{-4}$), 60 epochs.
 
-### Stage 2: End-to-End PINN Fine-Tuning
-- **Trainable:** All layers.
-- **Objective:** Fine-tune spatial convolution filters with a low learning rate ($\text{lr} = 10^{-4}$) to capture regional wave attenuation while enforcing physical constraints:
-  $$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{DualMSE}} + \lambda_{\text{phys}} \mathcal{L}_{\text{PINN}}$$
-  where $\mathcal{L}_{\text{PINN}}$ enforces:
-  1. **Soil Amplification:** Soft soil ($V_{s30}=120$) $>$ Rock ($V_{s30}=760$) $>$ Hard rock ($V_{s30}=1160$).
-  2. **Fault Mechanism Ordering:** Reverse (Thrust) $>$ Strike-Slip $>$ Normal on short periods.
+### Stage 2: Anchored PINN Fine-Tuning
+- **Trainable:** All layers, partitioned into differential learning rate groups:
+  - **Backbone (`conv1`, `conv2`, `edge_nn1`, `edge_nn2`):** $\text{lr} = 10^{-5}$, $\text{weight\_decay} = 10^{-3}$ with **Anchor Regularization** ($\lambda_{\text{anchor}} = 2.0$) penalizing drift from pre-trained NGA weights.
+  - **Readout Heads (`readout_psa`, `readout_pga`):** $\text{lr} = 2 \times 10^{-4}$, $\text{weight\_decay} = 10^{-4}$.
+- **Objective:** Fine-tune spatial filters and regional heads while enforcing five core physical constraints via [`PhysicsPINNLoss`](file:///C:/Users/suggu/Projects/ce6018/src/gnn/loss.py#L63-L248):
+  $$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{DualMSE}} + (\lambda_{\text{phys}} \cdot \mathcal{L}_{\text{PINN}}) + (\lambda_{\text{anchor}} \cdot \mathcal{L}_{\text{anchor}})$$
+  where $\lambda_{\text{phys}} = 0.20$, $\lambda_{\text{anchor}} = 2.0$, enforcing:
+  1. **Strict Monotonic Distance Decay:** $\frac{\partial \ln Y}{\partial R_{jb}} \le 0$ across $R_{jb} \in [5, 240]\text{ km}$.
+  2. **Convex Distance Curvature:** Penalizing $\Delta^2 \ln Y > 0$ to eliminate far-field hooks ($>100\text{ km}$).
+  3. **Monotonic Magnitude Scaling:** $\frac{\partial \ln Y}{\partial M_w} > 0$ across $M_w \in [4.5, 7.6]$.
+  4. **Soil Impedance Amplification:** Soft soil ($150\text{ m/s}$) $>$ Stiff soil ($360\text{ m/s}$) $>$ Rock ($760\text{ m/s}$) $>$ Hard rock ($1100\text{ m/s}$).
+  5. **Fault Mechanism Ordering:** Reverse (Thrust) $\ge$ Strike-Slip $\ge$ Normal.
+### Input vs. Target Normalization Buffer Strategy
+A critical insight discovered during regional transfer learning is the **asymmetry between input features and target outputs**:
+1. **Preserving Source Input Standardization (`x_mean, x_std, e_mean, e_std`):**
+   The Himalayan collision zone is $>94\%$ Thrust/Reverse faulting with zero Normal fault events in `dataset/India_ResP.csv` (`fault_NM = 0`). If feature standardization is recomputed on regional data alone, the variance for `fault_NM` drops to zero ($\sigma \to 10^{-8}$). Probing synthetic scenarios with `fault_NM = 1.0` then results in input values scaled by $10^8$, saturating network activations and causing predictions to collapse to $0.0\text{ g}$.
+   Retaining the pre-trained NGA-West2 input standardization buffers preserves the calibrated coordinate frame of the convolutional backbone and provides well-behaved standard deviations for all mechanism types.
+2. **Localizing Target Output Standardization (`y_mean, y_std, y_pga_mean, y_pga_std`):**
+   Target output distributions reflect regional crustal amplification, attenuation, and tectonic differences between California/global sites and the Himalayan arc. The target normalization buffers are therefore computed from the Himalayan dataset, enabling the readout heads (`readout_psa`, `readout_pga`) to scale predictions directly to regional ground motion amplitudes.
+
+### Composite Validation Checkpointing Protocol
+Both Stage 1 and Stage 2 employ validation checkpointing that tracks validation data loss while simultaneously enforcing physical validity:
+- **Distance Decay Monotonicity:** Zero violations across $R_{jb} \in [5, 300]\text{ km}$.
+- **Fault Mechanism Ordering:** **90 / 90 spectral periods (100%)** satisfying $RS \ge SS \ge NM$.
+Checkpoints are saved only when both data loss and physical constraints are jointly satisfied.
 
 ---
 
-## 6. How to Run
+## 6. Transfer Learning Benchmark Results (Test Set)
+
+| Diagnostic Metric | Zero-Shot NGA Source Model | Himalayan Transfer Model (Final Verified) | Improvement / Status |
+| :--- | :---: | :---: | :---: |
+| **PSA $R^2$ (Log Space)** | $-0.8093$ | **$+0.5565$** | $+1.3658$ ($R^2$ turned strongly positive) |
+| **PSA RMSE (Log Space)** | $2.7195$ | **$1.3464$** | $-50.5\%$ error reduction |
+| **PSA MAE (Log Space)** | $2.2943$ | **$1.0820$** | $-52.8\%$ error reduction |
+| **PSA Bias (Log Space)** | $+1.8015$ | **$-0.1125$** | Minimal regional bias |
+| **PGA $R^2$ (Log Space)** | $-3.9544$ | **$+0.2016$** | $+4.1560$ ($R^2$ turned positive) |
+| **PGA RMSE (Log Space)** | $2.8056$ | **$1.1263$** | $-59.9\%$ error reduction |
+| **PGA Bias (Log Space)** | $+1.7461$ | **$-0.0935$** | Near-zero regional bias |
+| **Distance Monotonicity** | Severe far-field hooks | **Strictly monotonic to 300 km** | **PASS (100%)** |
+| **Magnitude Ordering** | Severe crossovers | **Zero crossover ($M_w 7.5 > 6.5 > 5.5$)** | **PASS (100%)** |
+| **Site Class Amplification** | Inverted | **$150 > 360 > 760 > 1100\text{ m/s}$** | **PASS (100%)** |
+| **Fault Mechanism Ordering** | Inverted / Collapsed | **90 / 90 Periods (100%) + PGA** | **PASS (100%)** |
+
+---
+
+## 7. How to Run
 
 1. **Verify Pre-trained NGA Model Checkpoint:**
    Ensure [`results/models/gnn/seismic_gnn.pt`](../../results/models/gnn/seismic_gnn.pt) is present with 90 target periods.
@@ -112,11 +148,11 @@ The pre-trained NGA model is evaluated directly on the Himalayan test set withou
    Open and run [`gnn_him.ipynb`](../../gnn_him.ipynb).
    - Automatically loads `dataset/India_ResP.csv`.
    - Generates event-level graphs and splits.
-   - Executes Stage 1 and Stage 2 transfer learning.
+   - Executes Stage 1 (head adaptation) and Stage 2 (anchored PINN fine-tuning).
    - Saves final checkpoint to `results/models/gnn/seismic_gnn_him.pt`.
-   - Saves all diagnostic figures to `results/plots/gnn_him/`.
+   - Saves all 10 diagnostic figures to `results/plots/gnn_him/`.
 
 3. **Automated Unit & Integration Tests:**
    ```bash
-   python -m pytest tests/gnn/test_him_pipeline.py
+   python -m pytest tests
    ```

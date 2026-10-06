@@ -29,32 +29,46 @@ This allows the forward pass `model(x_synthetic, ring_edge_index, e_mean)` to ex
 
 ## 3. Physical Constraints Enforced
 
-### A. Soil Site Amplification Constraints
-Softer soils amplify ground motions relative to competent rock:
-$$\text{PSA}(V_{s30}=120\text{ m/s}) > \text{PSA}(V_{s30}=760\text{ m/s}) + \text{margin}_{v1}$$
-$$\text{PSA}(V_{s30}=760\text{ m/s}) > \text{PSA}(V_{s30}=1160\text{ m/s}) + \text{margin}_{v2}$$
+In the fully enhanced, vectorized PINN implementation ([`src/gnn/loss.py`](../../src/gnn/loss.py#L63-L248)), five core seismological laws are enforced simultaneously:
 
+### A. Distance Decay Monotonicity & Far-Field Curvature
+Seismic waves attenuate geometrically and anelastically with distance ($\frac{\partial \ln Y}{\partial R_{jb}} \le 0$):
+* **Decay Penalty:** Evaluated across $R_{jb} \in [5, 15, 30, 60, 120, 240]\text{ km}$ at multiple magnitudes ($M_w \in [5.5, 6.5, 7.5]$):
+  $$\mathcal{L}_{\text{dist}} = \text{ReLU}\left( \ln Y(R_{i+1}) - \ln Y(R_i) + m_{\text{dist}} \right)$$
+* **Curvature Penalty:** In log-distance space, ground motion decay must be convex without upward curling or hooks in the far field ($> 100\text{ km}$):
+  $$\Delta^2 \ln Y = (\ln Y_{i+2} - \ln Y_{i+1}) - (\ln Y_{i+1} - \ln Y_i)$$
+  $$\mathcal{L}_{\text{curv}} = \text{ReLU}\left( \Delta^2 \ln Y \right)$$
+
+### B. Magnitude Scaling Monotonicity
+Larger ruptures release strictly greater seismic energy ($\frac{\partial \ln Y}{\partial M_w} > 0$):
+* Evaluated across $M_w \in [4.5, 5.2, 6.0, 6.8, 7.6]$ at $R_{jb} \in [15, 50]\text{ km}$:
+  $$\mathcal{L}_{\text{mag}} = \text{ReLU}\left( \ln Y(M_j) - \ln Y(M_{j+1}) + m_{\text{mag}} \right)$$
+
+### C. Soil Site Amplification Constraints
+Softer soils amplify ground motions relative to competent rock due to lower acoustic shear wave impedance:
+$$\text{PSA}(V_{s30}=150) > \text{PSA}(V_{s30}=360) > \text{PSA}(V_{s30}=760) > \text{PSA}(V_{s30}=1100)$$
 * **Penalty Function:**
-  $$\mathcal{L}_{v1} = \text{ReLU}\left( \ln\text{PSA}_{760} - \ln\text{PSA}_{120} + \text{margin}_{v1} \right) \cdot \mathbf{w}_{\text{period}}$$
-  $$\mathcal{L}_{v2} = \text{ReLU}\left( \ln\text{PSA}_{1160} - \ln\text{PSA}_{760} + \text{margin}_{v2} \right) \cdot \mathbf{w}_{\text{period}}$$
-* **Period Weighting:** Soil amplification is especially prominent at moderate to long periods; weights ramp linearly: $\mathbf{w}_{\text{period}} = \text{linspace}(0.1, 1.0, N_{\text{periods}})$.
+  $$\mathcal{L}_{\text{site}} = \sum_k \text{ReLU}\left( \ln Y(V_{k+1}) - \ln Y(V_k) + m_{\text{site}} \right)$$
 
-### B. Fault Mechanism Ordering Constraints
-Due to differing tectonic stress regimes, Reverse/Thrust faulting generally generates higher high-frequency ground motions than Strike-Slip, which in turn generates higher ground motions than Normal faulting:
-$$\text{PSA}_{\text{Reverse}} > \text{PSA}_{\text{Strike-Slip}} + \text{margin}_{f}$$
-$$\text{PSA}_{\text{Strike-Slip}} > \text{PSA}_{\text{Normal}} + \text{margin}_{f}$$
-
+### D. Fault Mechanism Ordering Constraints
+Due to differing tectonic stress regimes, Reverse/Thrust faulting generates higher high-frequency ground motions than Strike-Slip, which exceeds Normal faulting:
+$$\text{PSA}_{\text{Reverse}} \ge \text{PSA}_{\text{Strike-Slip}} \ge \text{PSA}_{\text{Normal}}$$
 * **Penalty Function:**
-  $$\mathcal{L}_{f} = \left[ \text{ReLU}\left( \ln\text{PSA}_{\text{SS}} - \ln\text{PSA}_{\text{RS}} + m_f \right) + \text{ReLU}\left( \ln\text{PSA}_{\text{NM}} - \ln\text{PSA}_{\text{SS}} + m_f \right) \right] \cdot \mathbf{w}_{\text{short}}$$
-* **Period Weighting:** Mechanism effects are strongest at short periods; weights ramp from $3.0$ down to $0.5$: $\mathbf{w}_{\text{short}} = \text{linspace}(3.0, 0.5, N_{\text{periods}})$.
+  $$\mathcal{L}_{\text{fault}} = \text{ReLU}\left( \ln Y_{\text{SS}} - \ln Y_{\text{RS}} + m_{\text{fault}} \right) + \text{ReLU}\left( \ln Y_{\text{NM}} - \ln Y_{\text{SS}} + m_{\text{fault}} \right)$$
 
 ---
 
-## 4. Fine-Tuning Execution (`finetune_pinn`)
+## 4. Elastic Backbone Anchoring ([`AnchorLoss`](../../src/gnn/loss.py#L37-L61))
 
-During fine-tuning, the objective function combines empirical data fitting with the physics penalty:
-$$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{data}} + \alpha \mathcal{L}_{\text{phys}}$$
+When transferring to small regional catalogs (such as 588 Himalayan records), unconstrained backbone fine-tuning causes catastrophic forgetting. `AnchorLoss` bounds parameter drift from the pre-trained NGA-West2 source model weights:
+$$\mathcal{L}_{\text{anchor}} = \frac{1}{N_\theta} \sum_{l \in \{\text{conv1, conv2, edge\_nn1, edge\_nn2}\}} \|\theta_l - \theta_{l, \text{source}}\|^2$$
 
-* $\mathcal{L}_{\text{data}} = \text{MSE}(\hat{y}_{\text{psa}}, y_{\text{psa}}) + \text{MSE}(\hat{y}_{\text{pga}}, y_{\text{pga}})$
-* $\alpha$: Regularization strength (typically $\alpha = 5.0$).
-* Optimizer: Adam ($lr = 5 \times 10^{-4}$, weight decay $= 1 \times 10^{-4}$) for 20 epochs.
+---
+
+## 5. Combined Fine-Tuning Objective
+
+During Stage 2 fine-tuning, the total objective optimizes:
+$$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{DualMSE}} + (\lambda_{\text{phys}} \cdot \mathcal{L}_{\text{PINN}}) + (\lambda_{\text{anchor}} \cdot \mathcal{L}_{\text{anchor}})$$
+where $\lambda_{\text{phys}} = 0.20$ and $\lambda_{\text{anchor}} = 2.0$.
+
+For mathematical derivations, weight schedules, and smoothness analysis, refer to [loss_functions.md](loss_functions.md) and [transfer_learning.md](transfer_learning.md).

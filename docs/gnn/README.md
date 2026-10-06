@@ -14,7 +14,7 @@ Traditional Ground Motion Models (GMMs / GMPEs) treat recording stations as isol
 * **Edges:** K-Nearest Neighbors ($k=4$) between station coordinates (`Station Latitude`, `Station Longitude`) computed using the spherical Haversine metric.
 * **Edge Attributes (3D):** $[\Delta R_{jb}, \Delta V_{s30}, D_{\text{haversine\_km}}]$ (undirected, mean-reduced).
 * **Node Features (8D):** $[R_{jb}, \ln(R_{jb}), V_{s30}, \ln(V_{s30}), M_w, \text{fault\_SS}, \text{fault\_RS}, \text{fault\_NM}]$ ($R_{jb}$ clipped at 0.01 to prevent $\ln(0)$).
-* **Targets:** Multi-period Pseudo-Spectral Acceleration $\ln(\text{PSA})$ ($[N, 106]$) and Peak Ground Acceleration $\ln(\text{PGA})$ ($[N, 1]$).
+* **Targets:** Multi-period Pseudo-Spectral Acceleration $\ln(\text{PSA})$ ($[N, 90]$ harmonized periods from $0.010\text{ s}$ to $4.000\text{ s}$, or $[N, 106]$ on full NGA) and Peak Ground Acceleration $\ln(\text{PGA})$ ($[N, 1]$).
 
 ---
 
