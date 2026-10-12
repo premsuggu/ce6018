@@ -76,6 +76,14 @@ def _resolve_fault_mechanism(
         )
 
 
+def _is_tabnet(model: nn.Module) -> bool:
+    if hasattr(model, "network") and hasattr(model.network, "tabnet"):
+        return True
+    if hasattr(model, "tabnet") or type(model).__name__ == "TabNetRegressor":
+        return True
+    return False
+
+
 def _predict_synthetic_grid(
     model: nn.Module,
     feats: np.ndarray,
@@ -88,10 +96,43 @@ def _predict_synthetic_grid(
     zero-mean normalized inputs consistent with training and PINN calibration.
     """
     if device is None:
+        target_mod = model.network if hasattr(model, 'network') else model
         try:
-            device = next(model.parameters()).device
+            device = next(target_mod.parameters()).device
         except (StopIteration, AttributeError):
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    is_tabnet = _is_tabnet(model)
+
+    if is_tabnet:
+        net = model.network if hasattr(model, 'network') else model
+        net.eval()
+        net.to(device)
+
+        def _to_t(val):
+            if isinstance(val, torch.Tensor):
+                return val.to(device)
+            return torch.as_tensor(val, dtype=torch.float32, device=device)
+
+        x_mean = _to_t(norm_stats['x_mean'])
+        x_std = _to_t(norm_stats['x_std'])
+        y_mean = _to_t(norm_stats['y_mean'])
+        y_std = _to_t(norm_stats['y_std'])
+
+        x_t = torch.tensor(feats, dtype=torch.float32, device=device)
+        x_scaled = (x_t - x_mean) / x_std
+
+        with torch.no_grad():
+            out = net(x_scaled)
+            out_scaled = out[0] if isinstance(out, tuple) else out
+            out_unscaled = out_scaled * y_std + y_mean
+            pga_log10 = out_unscaled[:, 0]
+            psa_log10 = out_unscaled[:, 1:]
+
+            psa_lin = (10.0 ** psa_log10).cpu().numpy()
+            pga_lin = (10.0 ** pga_log10).cpu().numpy()
+
+        return psa_lin, pga_lin
 
     model.eval()
     model = model.to(device)
@@ -131,7 +172,7 @@ def plot_attenuation_psa(
     vs30_fixed: Optional[float] = None,
     fault_type: str = "representative",
     rjb_min: float = 10.0,
-    rjb_max: float = 200.0,
+    rjb_max: float = 500.0,
     n_points: int = 100,
     figsize: Optional[Tuple[int, int]] = None,
     save_path: Optional[str] = None,
@@ -203,15 +244,16 @@ def plot_attenuation_psa(
 
             # Resolve consistent reference fault mechanism for parametric curves
             ss_val, rs_val, nm_val = _resolve_fault_mechanism(fault_type, df_data)
+            log_fn = np.log10 if _is_tabnet(model) else np.log
 
             # 2. Plot model attenuation curves for this specific Vs30 condition
             for c_info in CURVE_SPECS:
                 mw_val = c_info["mw"]
                 x_syn = np.column_stack([
                     rjb_sweep,
-                    np.log(rjb_sweep),
+                    log_fn(rjb_sweep),
                     np.full_like(rjb_sweep, eval_vs30),
-                    np.full_like(rjb_sweep, np.log(eval_vs30)),
+                    np.full_like(rjb_sweep, log_fn(eval_vs30)),
                     np.full_like(rjb_sweep, mw_val),
                     np.full_like(rjb_sweep, ss_val),
                     np.full_like(rjb_sweep, rs_val),
@@ -270,7 +312,7 @@ def plot_attenuation_pga(
     vs30_fixed: Optional[float] = None,
     fault_type: str = "representative",
     rjb_min: float = 10.0,
-    rjb_max: float = 200.0,
+    rjb_max: float = 500.0,
     n_points: int = 100,
     figsize: Tuple[int, int] = (13, 5.2),
     save_path: Optional[str] = None,
@@ -319,15 +361,16 @@ def plot_attenuation_pga(
 
         # Resolve consistent reference fault mechanism for parametric curves
         ss_val, rs_val, nm_val = _resolve_fault_mechanism(fault_type, df_data)
+        log_fn = np.log10 if _is_tabnet(model) else np.log
 
         # 2. Predicted parametric curves for standard magnitudes Mw = [5.5, 6.5, 7.5]
         for c_info in CURVE_SPECS:
             mw_val = c_info["mw"]
             x_syn = np.column_stack([
                 rjb_sweep,
-                np.log(rjb_sweep),
+                log_fn(rjb_sweep),
                 np.full_like(rjb_sweep, eval_vs30),
-                np.full_like(rjb_sweep, np.log(eval_vs30)),
+                np.full_like(rjb_sweep, log_fn(eval_vs30)),
                 np.full_like(rjb_sweep, mw_val),
                 np.full_like(rjb_sweep, ss_val),
                 np.full_like(rjb_sweep, rs_val),

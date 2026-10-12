@@ -1,4 +1,3 @@
-*result*
 .gitignore
 others/
 *logs*
@@ -10,6 +9,6 @@ __pycache__/
 .ipynb_checkpoints/
 tutorials/
 resources/
-plots/
 venv
 tabnetv2
+scratch/

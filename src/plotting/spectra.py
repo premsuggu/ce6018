@@ -29,6 +29,14 @@ def _parse_period_seconds(period_cols: List[str]) -> np.ndarray:
     return np.array(secs)
 
 
+def _is_tabnet(model: nn.Module) -> bool:
+    if hasattr(model, "network") and hasattr(model.network, "tabnet"):
+        return True
+    if hasattr(model, "tabnet") or type(model).__name__ == "TabNetRegressor":
+        return True
+    return False
+
+
 def plot_sensitivity_spectra(
     model: nn.Module,
     norm_stats: Dict[str, torch.Tensor],
@@ -49,6 +57,8 @@ def plot_sensitivity_spectra(
     periods_sec = _parse_period_seconds(period_cols)
     fig, axes = plt.subplots(2, 2, figsize=figsize)
     axes = axes.flatten()
+
+    log_fn = np.log10 if _is_tabnet(model) else np.log
 
     # Resolve base mechanism for Panels (a), (b), (c)
     if df_data is not None:
@@ -83,7 +93,7 @@ def plot_sensitivity_spectra(
     mw_colors = ["#2b83ba", "#abdda4", "#fdae61", "#d7191c"]
     feats_a = []
     for mw in mw_list:
-        feats_a.append([20.0, np.log(20.0), 760.0, np.log(760.0), mw, ss_base, rs_base, nm_base])
+        feats_a.append([20.0, log_fn(20.0), 760.0, log_fn(760.0), mw, ss_base, rs_base, nm_base])
     psa_a = run_eval(np.array(feats_a, dtype=np.float32))
     for i, (mw, col) in enumerate(zip(mw_list, mw_colors)):
         ax.plot(periods_sec, psa_a[i], color=col, linewidth=2.2, label=f"Mw = {mw:.1f}")
@@ -101,7 +111,7 @@ def plot_sensitivity_spectra(
     rjb_colors = ["#7b3294", "#c2a5cf", "#a6dba0", "#008837"]
     feats_b = []
     for r in rjb_list:
-        feats_b.append([r, np.log(r), 760.0, np.log(760.0), 6.5, ss_base, rs_base, nm_base])
+        feats_b.append([r, log_fn(r), 760.0, log_fn(760.0), 6.5, ss_base, rs_base, nm_base])
     psa_b = run_eval(np.array(feats_b, dtype=np.float32))
     for i, (r, col) in enumerate(zip(rjb_list, rjb_colors)):
         ax.plot(periods_sec, psa_b[i], color=col, linewidth=2.2, label=f"Rjb = {r:.0f} km")
@@ -120,7 +130,7 @@ def plot_sensitivity_spectra(
     vs_colors = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3"]
     feats_c = []
     for v in vs_list:
-        feats_c.append([20.0, np.log(20.0), v, np.log(v), 6.5, ss_base, rs_base, nm_base])
+        feats_c.append([20.0, log_fn(20.0), v, log_fn(v), 6.5, ss_base, rs_base, nm_base])
     psa_c = run_eval(np.array(feats_c, dtype=np.float32))
     for i, (v_lbl, col) in enumerate(zip(vs_labels, vs_colors)):
         ax.plot(periods_sec, psa_c[i], color=col, linewidth=2.2, label=v_lbl)
@@ -141,7 +151,7 @@ def plot_sensitivity_spectra(
     ]
     feats_d = []
     for _, (ss, rs, nm), _ in mechs:
-        feats_d.append([20.0, np.log(20.0), 760.0, np.log(760.0), 6.5, ss, rs, nm])
+        feats_d.append([20.0, log_fn(20.0), 760.0, log_fn(760.0), 6.5, ss, rs, nm])
     psa_d = run_eval(np.array(feats_d, dtype=np.float32))
     for i, (lbl, _, col) in enumerate(mechs):
         ax.plot(periods_sec, psa_d[i], color=col, linewidth=2.2, label=lbl)
