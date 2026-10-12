@@ -264,6 +264,71 @@ Evaluated on **1,606 recordings across 61 held-out earthquake events**:
 
 ---
 
+## Milestone 3: Empirical Background Scatter Density Alignment & Data Bundle Harmonization
+
+### Date: 2026-10-12
+
+---
+
+### 1. Context & Motivation
+Following the optimization of TabNet physics regularizers, comparison between the diagnostic attenuation figures of the Graph Neural Network pipeline (`results/plots/gnn_nga/04_attenuation_psa.png`, `05_attenuation_pga.png`) and the TabNet pipeline (`results/plots/tabnet_nga/04_attenuation_psa.png`, `05_attenuation_pga.png`) revealed an empirical scatter density discrepancy:
+- The GNN attenuation plots displayed a dense empirical scatter cloud representing observations across the entire global NGA-West2 dataset ($N = 15,477$ records).
+- The TabNet attenuation plots displayed a noticeably sparser scatter cloud ($N = 1,606$ records), giving the impression of fewer recorded ground motion observations.
+- For seismological benchmarking consistency and fair visual comparison across model families, the background empirical scatter points in attenuation decay plots must represent the exact same comprehensive recording catalog.
+
+---
+
+### 2. Root Cause Analysis
+1. **Data Source Mismatch:** In `gnn_nga.ipynb`, `plot_attenuation_psa` and `plot_attenuation_pga` were called with the full screened catalog `df_clean` ($15,477$ records). In `tabnet_nga.ipynb`, `df_data` was supplied as `bundle.df_test` (the 15% held-out test split containing only $1,606$ records).
+2. **Missing Property in `TabNetDataBundle`:** The `TabNetDataBundle` class in [`src/tabnet/dataset.py`](../../src/tabnet/dataset.py) previously stored only the partitioned splits (`df_train`, `df_val`, `df_test`), but discarded the full cleaned DataFrame `df_clean`.
+3. **DataFrame Fragmentation Warning:** Successive column insertions in `clean_nga_tabular` triggered `pd.errors.PerformanceWarning: DataFrame is highly fragmented`, which created console noise during bundle creation.
+
+---
+
+### 3. Engineering Implementation
+
+#### 3.1 `TabNetDataBundle` Extension & DataFrame Optimization (`src/tabnet/dataset.py`)
+- Refactored `clean_nga_tabular` to construct core and engineered features (`log10_Rjb`, `log10_Vs30`, `fault_SS`, `fault_RS`, `fault_NM`, `log10_PGA`, and all 90 `log10_PSA` channels) inside a single dictionary before single-pass concatenation, eliminating the fragmentation warning.
+- Enhanced `TabNetDataBundle` to retain `df_clean`:
+  ```python
+  class TabNetDataBundle:
+      def __init__(
+          self,
+          X_train: np.ndarray, y_train: np.ndarray,
+          X_val: np.ndarray, y_val: np.ndarray,
+          X_test: np.ndarray, y_test: np.ndarray,
+          scaler_X: StandardScaler, scaler_y: StandardScaler,
+          feature_cols: List[str], target_cols: List[str], psa_periods: List[float],
+          df_train: Optional[pd.DataFrame] = None,
+          df_val: Optional[pd.DataFrame] = None,
+          df_test: Optional[pd.DataFrame] = None,
+          df_clean: Optional[pd.DataFrame] = None,
+      ):
+          ...
+          self.df_clean = df_clean if df_clean is not None else (
+              pd.concat([self.df_train, self.df_val, self.df_test], ignore_index=True)
+              if self.df_train is not None else None
+          )
+  ```
+- Updated `prepare_nga_tabnet_bundle` to pass `df_clean=df_clean` during bundle instantiation.
+
+#### 3.2 Master Notebook & Pipeline Synchronization (`tabnet_nga.ipynb`)
+- Updated Cell 9 in `tabnet_nga.ipynb` and `scratch/create_tabnet_nga.py` to pass `df_data=bundle.df_clean` strictly for the PGA and PSA attenuation plots, with standardized distance bounds (`rjb_min=10.0`, `rjb_max=500.0`) and periods (`target_periods=[0.01, 0.10, 0.50, 1.00]`).
+- All other diagnostic plots (including regression scatters, residuals, and sensitivity spectra `08_sensitivity_spectra.png`) remain untouched, using the unchanged trained checkpoint `results/models/tabnet/seismic_tabnet_nga.zip`.
+- Evaluated the attenuation cells with `RETRAIN = False`.
+
+---
+
+### 4. Verification & Results
+1. **Scatter Density Parity:** Both `04_attenuation_psa.png` and `05_attenuation_pga.png` now display the full, dense empirical observation cloud ($15,477$ points across $M_w$ bins $[5.0, 6.0], [6.0, 7.0], [7.0, 8.0]$ and site classes $V_{s30} = 270, 480, 760\text{ m/s}$), in 100% visual parity with `gnn_nga`.
+2. **Preservation of Metrics:** Regression metrics and residual plots continue to evaluate strictly on the held-out test split ($N = 1,606$ records across 61 unseen events):
+   - Overall Log10 $R^2 = 0.8931$, $\text{RMSE} = 0.4061$, $\text{Bias} = -0.0343$
+   - PGA Channel $R^2 = 0.9080$, $\text{RMSE} = 0.3678$, $\text{Bias} = -0.0244$
+3. **Automated Physics Benchmark:** 100% PASS on Distance Decay, Magnitude Ordering, Site Amplification, and Fault Mechanism Ordering.
+4. **Test Suite:** All 14 tests in `tests/tabnet/` and all GNN/plotting tests pass without errors.
+
+---
+
 ## 5. Next Steps & Guide for Next Session: Himalayan Regional Transfer Learning (`tabnet_him`)
 
 ### 5.1 Objective & Context

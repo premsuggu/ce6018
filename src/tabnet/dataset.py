@@ -100,29 +100,26 @@ def clean_nga_tabular(
     df_clean = df_clean[mech_numeric.notna()]
     mech_numeric = mech_numeric.loc[df_clean.index].astype(int)
 
-    # Standardize column names
-    df_clean['EQID'] = df_clean[eqid_col].astype(int)
-    df_clean['Mw'] = df_clean[mw_col].astype(float)
-    df_clean['Rjb'] = np.clip(df_clean[rjb_col].astype(float), clip_rjb, None)
-    df_clean['Vs30'] = df_clean[vs30_col].astype(float)
-    df_clean['PGA'] = df_clean[pga_col].astype(float)
-
-    # Log10 transforms and fault mechanism encodings (concatenated at once to prevent fragmentation)
+    # Standardize and add new columns together in a single dict to prevent fragmentation
+    rjb_clipped = np.clip(df_clean[rjb_col].astype(float), clip_rjb, None)
     new_cols = {
-        'log10_Rjb': np.log10(df_clean['Rjb']),
-        'log10_Vs30': np.log10(df_clean['Vs30']),
-        'log10_PGA': np.log10(df_clean['PGA']),
+        'EQID': df_clean[eqid_col].astype(int),
+        'Mw': df_clean[mw_col].astype(float),
+        'Rjb': rjb_clipped,
+        'Vs30': df_clean[vs30_col].astype(float),
+        'PGA': df_clean[pga_col].astype(float),
+        'log10_Rjb': np.log10(rjb_clipped),
+        'log10_Vs30': np.log10(df_clean[vs30_col].astype(float)),
+        'log10_PGA': np.log10(df_clean[pga_col].astype(float)),
+        'fault_SS': (mech_numeric == 0).astype(float),
+        'fault_NM': ((mech_numeric == 1) | (mech_numeric == 4)).astype(float),
+        'fault_RS': ((mech_numeric == 2) | (mech_numeric == 3)).astype(float),
     }
     for p in periods:
         new_cols[f'log10_{p}'] = np.log10(df_clean[p].astype(float))
 
-    # NGA-West2 Rake Mechanism: 0=SS, 1=NM, 2=RS (Thrust), 3=RS-oblique, 4=NM-oblique
-    new_cols['fault_SS'] = (mech_numeric == 0).astype(float)
-    new_cols['fault_NM'] = ((mech_numeric == 1) | (mech_numeric == 4)).astype(float)
-    new_cols['fault_RS'] = ((mech_numeric == 2) | (mech_numeric == 3)).astype(float)
-
     df_clean = pd.concat([df_clean, pd.DataFrame(new_cols, index=df_clean.index)], axis=1)
-    df_clean = df_clean.reset_index(drop=True)
+    df_clean = df_clean.loc[:, ~df_clean.columns.duplicated()].reset_index(drop=True)
     return df_clean
 
 
@@ -169,6 +166,7 @@ class TabNetDataBundle:
         df_train: pd.DataFrame,
         df_val: pd.DataFrame,
         df_test: pd.DataFrame,
+        df_clean: Optional[pd.DataFrame] = None,
     ):
         self.feature_cols = feature_cols
         self.target_cols = target_cols
@@ -177,6 +175,7 @@ class TabNetDataBundle:
         self.df_train = df_train
         self.df_val = df_val
         self.df_test = df_test
+        self.df_clean = df_clean if df_clean is not None else pd.concat([df_train, df_val, df_test], ignore_index=True)
 
         self.X_train_raw = X_train_raw
         self.X_val_raw = X_val_raw
@@ -260,6 +259,7 @@ def prepare_nga_tabnet_bundle(
         df_train=df_train,
         df_val=df_val,
         df_test=df_test,
+        df_clean=df_clean,
     )
 
     print(f"Bundle prepared: Train={len(df_train)} | Val={len(df_val)} | Test={len(df_test)}")

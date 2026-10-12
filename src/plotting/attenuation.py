@@ -176,6 +176,7 @@ def plot_attenuation_psa(
     n_points: int = 100,
     figsize: Optional[Tuple[int, int]] = None,
     save_path: Optional[str] = None,
+    df_curves: Optional[pd.DataFrame] = None,
     **kwargs,
 ) -> plt.Figure:
     """
@@ -188,6 +189,8 @@ def plot_attenuation_psa(
     """
     if target_periods is None:
         target_periods = [0.01, 0.10, 0.50, 1.00]
+
+    curve_df = df_curves if df_curves is not None else df_data
 
     n_rows = len(target_periods)
     n_cols = len(VS30_BINS)
@@ -215,11 +218,11 @@ def plot_attenuation_psa(
         for col_idx, v_info in enumerate(VS30_BINS):
             ax = axes[row_idx, col_idx]
             v_mask = v_info["mask_fn"](df_data)
-            sub_v = df_data[v_mask]
+            sub_v_curve = curve_df[v_info["mask_fn"](curve_df)]
             if vs30_fixed is not None:
                 eval_vs30 = vs30_fixed
-            elif len(sub_v) > 0 and "Vs30" in sub_v.columns and sub_v["Vs30"].notna().any():
-                eval_vs30 = float(sub_v["Vs30"].median())
+            elif len(sub_v_curve) > 0 and "Vs30" in sub_v_curve.columns and sub_v_curve["Vs30"].notna().any():
+                eval_vs30 = float(sub_v_curve["Vs30"].median())
             else:
                 eval_vs30 = v_info["eval_vs30"]
 
@@ -243,7 +246,7 @@ def plot_attenuation_psa(
                 )
 
             # Resolve consistent reference fault mechanism for parametric curves
-            ss_val, rs_val, nm_val = _resolve_fault_mechanism(fault_type, df_data)
+            ss_val, rs_val, nm_val = _resolve_fault_mechanism(fault_type, curve_df)
             log_fn = np.log10 if _is_tabnet(model) else np.log
 
             # 2. Plot model attenuation curves for this specific Vs30 condition
@@ -316,12 +319,15 @@ def plot_attenuation_pga(
     n_points: int = 100,
     figsize: Tuple[int, int] = (13, 5.2),
     save_path: Optional[str] = None,
+    df_curves: Optional[pd.DataFrame] = None,
     **kwargs,
 ) -> plt.Figure:
     """
     Plots site-stratified parametric attenuation curves for Peak Ground Acceleration (PGA vs Rjb)
     across the 3 standard Vs30 site classes matching reference style (others/attenuation_ref.jpeg).
     """
+    curve_df = df_curves if df_curves is not None else df_data
+
     n_cols = len(VS30_BINS)
     rjb_sweep = np.geomspace(rjb_min, rjb_max, n_points)
 
@@ -332,11 +338,11 @@ def plot_attenuation_pga(
     for col_idx, v_info in enumerate(VS30_BINS):
         ax = axes[col_idx]
         v_mask = v_info["mask_fn"](df_data)
-        sub_v = df_data[v_mask]
+        sub_v_curve = curve_df[v_info["mask_fn"](curve_df)]
         if vs30_fixed is not None:
             eval_vs30 = vs30_fixed
-        elif len(sub_v) > 0 and "Vs30" in sub_v.columns and sub_v["Vs30"].notna().any():
-            eval_vs30 = float(sub_v["Vs30"].median())
+        elif len(sub_v_curve) > 0 and "Vs30" in sub_v_curve.columns and sub_v_curve["Vs30"].notna().any():
+            eval_vs30 = float(sub_v_curve["Vs30"].median())
         else:
             eval_vs30 = v_info["eval_vs30"]
 
@@ -360,7 +366,7 @@ def plot_attenuation_pga(
             )
 
         # Resolve consistent reference fault mechanism for parametric curves
-        ss_val, rs_val, nm_val = _resolve_fault_mechanism(fault_type, df_data)
+        ss_val, rs_val, nm_val = _resolve_fault_mechanism(fault_type, curve_df)
         log_fn = np.log10 if _is_tabnet(model) else np.log
 
         # 2. Predicted parametric curves for standard magnitudes Mw = [5.5, 6.5, 7.5]
