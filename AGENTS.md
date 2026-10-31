@@ -111,7 +111,6 @@ python src/plotting/explain.py
 - **Phase B (TabNet from scratch):** Testing and training TabNet again (from start) on the available datasets for improving model.
 
 ## Agent Guidelines
-## Agent Guidelines
 
 ### Code Quality & Maintenance
 - Ensure the codebase is well-maintained and follows best practices in terms of modularity, readability, documentation, and performance.
