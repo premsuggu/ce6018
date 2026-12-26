@@ -205,81 +205,75 @@ class SeismicGNN_3Layer(nn.Module):
         return psa_pred, pga_pred
 
 
+def save_gnn_checkpoint(
+    path: str,
+    model: nn.Module,
+    norm_stats: Dict[str, torch.Tensor],
+    periods: Optional[list] = None,
+    extra: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Saves weights + normalisation stats + architecture metadata in one .pt file."""
+    import os
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    ckpt = {
+        'model_state': model.state_dict(),
+        **{k: v.detach().cpu() for k, v in norm_stats.items()},
+        'NUM_PERIODS': int(norm_stats['y_mean'].shape[0]),
+        'PSA_COLS': list(periods) if periods is not None else None,
+        'aggr_op': model.conv1.aggr if isinstance(model.conv1.aggr, str) else 'mean',
+        'act': getattr(model, 'act_name', 'silu'),
+        'arch': type(model).__name__,
+    }
+    if extra:
+        ckpt.update(extra)
+    torch.save(ckpt, path)
+
+
 def load_seismic_gnn(
     checkpoint_path: str,
     device: Optional[Union[str, torch.device]] = None,
-    hidden1: int = 256,
-    hidden2: int = 128,
+    hidden1: Optional[int] = None,
+    hidden2: Optional[int] = None,
     num_periods: Optional[int] = None,
     act: Optional[str] = None,
-) -> Tuple[SeismicGNN, Dict[str, torch.Tensor], Dict[str, Any]]:
+) -> Tuple[nn.Module, Dict[str, torch.Tensor], Dict[str, Any]]:
     """
-    Loads a pre-trained SeismicGNN model and normalization stats from a checkpoint file.
+    Loads a SeismicGNN (2- or 3-layer) and its normalisation stats from a checkpoint.
 
-    Parameters:
-        checkpoint_path: Path to the .pt checkpoint file.
-        device: Target torch device (defaults to CUDA if available, else CPU).
-        hidden1: Size of first hidden convolution layer (default: 256).
-        hidden2: Size of second hidden convolution layer (default: 128).
-        num_periods: Target number of output periods (default: from checkpoint, or sliced if specified).
-        act: Activation function name (defaults to checkpoint's saved activation or 'relu' for legacy models).
+    The architecture (depth and hidden sizes) is inferred from the weight shapes, so
+    `hidden1` / `hidden2` are only needed to override it. If the checkpoint has more
+    output periods than `num_periods`, the PSA head is sliced to the first `num_periods`.
 
-    Returns:
-        model: Evaluated SeismicGNN model with loaded weights.
-        norm_stats: Dictionary containing normalization tensors.
-        ckpt: Full checkpoint dictionary (including metadata, history, etc.).
+    Returns (model in eval mode, norm_stats dict, full checkpoint dict).
     """
-    if device is None:
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        device = torch.device(device)
-
-    ckpt = torch.load(checkpoint_path, map_location=device)
-    if num_periods is None:
-        num_periods = ckpt.get("NUM_PERIODS", 90)
+    device = torch.device(device) if device is not None else torch.device(
+        "cuda" if torch.cuda.is_available() else "cpu")
+    ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    state_dict = dict(ckpt["model_state"])
+    num_periods = num_periods or ckpt.get("NUM_PERIODS", 90)
     aggr_op = ckpt.get("aggr_op", "mean")
-    act_name = act if act is not None else ckpt.get("act", "relu")
+    act_name = act or ckpt.get("act", "relu")
 
-    state_dict = ckpt["model_state"]
-
-    # If checkpoint has more periods (e.g. 111) than num_periods, slice weights cleanly
-    head_weight = state_dict.get("readout_psa.2.weight")
-    if head_weight is not None and head_weight.shape[0] > num_periods:
-        state_dict["readout_psa.2.weight"] = head_weight[:num_periods, :]
+    head_w = state_dict.get("readout_psa.2.weight")
+    if head_w is not None and head_w.shape[0] > num_periods:
+        state_dict["readout_psa.2.weight"] = head_w[:num_periods]
         state_dict["readout_psa.2.bias"] = state_dict["readout_psa.2.bias"][:num_periods]
 
-    y_mean = ckpt["y_mean"].to(device)
-    y_std = ckpt["y_std"].to(device)
-    if y_mean.shape[0] > num_periods:
-        y_mean = y_mean[:num_periods]
-        y_std = y_std[:num_periods]
+    y_mean, y_std = ckpt["y_mean"].to(device)[:num_periods], ckpt["y_std"].to(device)[:num_periods]
+    norm_stats = {k: ckpt[k].to(device) for k in ["x_mean", "x_std", "e_mean", "e_std", "y_pga_mean", "y_pga_std"]}
+    norm_stats.update({"y_mean": y_mean, "y_std": y_std})
 
-    norm_stats = {
-        "x_mean": ckpt["x_mean"].to(device),
-        "x_std": ckpt["x_std"].to(device),
-        "e_mean": ckpt["e_mean"].to(device),
-        "e_std": ckpt["e_std"].to(device),
-        "y_mean": y_mean,
-        "y_std": y_std,
-        "y_pga_mean": ckpt["y_pga_mean"].to(device),
-        "y_pga_std": ckpt["y_pga_std"].to(device),
-    }
-
-    model = SeismicGNN(
-        node_in=8,
-        edge_dim=3,
-        hidden1=hidden1,
-        hidden2=hidden2,
-        num_outputs=num_periods,
-        x_mean=norm_stats["x_mean"],
-        x_std=norm_stats["x_std"],
-        e_mean=norm_stats["e_mean"],
-        e_std=norm_stats["e_std"],
-        aggr_op=aggr_op,
-        act=act_name,
-    ).to(device)
-
+    # NNConv root weights are stored as lin.weight [out, in]; infer sizes from them.
+    h1 = hidden1 or state_dict["conv1.lin.weight"].shape[0]
+    h2 = hidden2 or state_dict["conv2.lin.weight"].shape[0]
+    common = dict(node_in=8, edge_dim=3, num_outputs=num_periods,
+                  x_mean=norm_stats["x_mean"], x_std=norm_stats["x_std"],
+                  e_mean=norm_stats["e_mean"], e_std=norm_stats["e_std"], aggr_op=aggr_op, act=act_name)
+    if "conv3.lin.weight" in state_dict:
+        model = SeismicGNN_3Layer(hidden1=h1, hidden2=h2, hidden3=state_dict["conv3.lin.weight"].shape[0], **common)
+    else:
+        model = SeismicGNN(hidden1=h1, hidden2=h2, **common)
+    model = model.to(device)
     model.load_state_dict(state_dict)
     model.eval()
-
     return model, norm_stats, ckpt

@@ -12,6 +12,34 @@ import torch.nn as nn
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 
+def predict_gnn(
+    model: nn.Module,
+    loader: Any,
+    norm_stats: Dict[str, torch.Tensor],
+    device: Optional[torch.device] = None,
+) -> Dict[str, np.ndarray]:
+    """
+    Node-level predictions aligned to records.
+    Returns record_id [N], eq_id [N], y_true_ln / y_pred_ln [N, 1 + P] ordered [PGA, PSA...].
+    """
+    device = device or torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    model = model.to(device).eval()
+    ys, ps, rids, eids = [], [], [], []
+    with torch.no_grad():
+        for batch in loader:
+            batch = batch.to(device)
+            psa, pga = model(batch.x, batch.edge_index, batch.edge_attr)
+            psa = psa * norm_stats['y_std'].to(device) + norm_stats['y_mean'].to(device)
+            pga = pga * norm_stats['y_pga_std'].to(device) + norm_stats['y_pga_mean'].to(device)
+            ps.append(torch.cat([pga, psa], 1).cpu().numpy())
+            ys.append(torch.cat([batch.y_pga, batch.y_psa], 1).cpu().numpy())
+            rids.append(batch.record_id.cpu().numpy())
+            eq = torch.as_tensor(batch.eq_id).view(-1).cpu().numpy()
+            eids.append(eq[batch.batch.cpu().numpy()])
+    return {'record_id': np.concatenate(rids), 'eq_id': np.concatenate(eids),
+            'y_true_ln': np.concatenate(ys), 'y_pred_ln': np.concatenate(ps)}
+
+
 def evaluate_gnn(
     model: nn.Module,
     loader: Any,
@@ -134,8 +162,8 @@ def compute_residuals(
 
             for i in range(len(x_np)):
                 b_idx = batch_indices[i]
-                eq_id_val = eq_ids[b_idx] if eq_ids is not None else -1
-                st_id_val = st_ids[i] if st_ids is not None and len(st_ids) == len(x_np) else i
+                eq_id_val = int(eq_ids[b_idx]) if eq_ids is not None else -1
+                st_id_val = int(batch.record_id[i]) if hasattr(batch, 'record_id') else i
 
                 records.append({
                     'EQID': eq_id_val,
@@ -164,10 +192,11 @@ def decompose_sigma(
     num_periods: Optional[int] = None,
 ) -> Tuple[pd.DataFrame, Dict[str, float]]:
     """
-    Computes 3-component standard deviation decomposition across periods:
-    - tau (inter-event variability): std of event-mean residuals delta_B_e
-    - phi (intra-event variability): std of within-event residuals delta_W_es
-    - sigma_tot: sqrt(tau^2 + phi^2)
+    Mixed-effects (random-effects, Abrahamson & Youngs 1992) decomposition per period:
+    - tau: between-event standard deviation (event terms, shrunk for sparse events)
+    - phi: within-event standard deviation
+    - sigma_tot = sqrt(tau^2 + phi^2)
+    See src/evaluation/sigma.py.
     """
     if num_periods is None:
         if len(residuals_df) > 0 and 'resid_psa' in residuals_df.columns:
@@ -175,59 +204,20 @@ def decompose_sigma(
         else:
             num_periods = 90
 
-    eq_groups = residuals_df.groupby('EQID')
+    from ..evaluation.sigma import mixed_effects_sigma
 
-    # Collect per-event mean residuals (delta_B_e) across periods
-    event_means_psa = []
-    intra_residuals_psa = []
-
-    for _, group in eq_groups:
-        res_matrix = np.vstack(group['resid_psa'].values)  # [n_stations_in_event, num_periods]
-        event_mean = np.mean(res_matrix, axis=0)           # [num_periods]
-        event_means_psa.append(event_mean)
-        intra_residuals_psa.append(res_matrix - event_mean)
-
-    event_means_psa = np.vstack(event_means_psa)           # [num_events, num_periods]
-    intra_residuals_psa = np.vstack(intra_residuals_psa)   # [total_stations, num_periods]
-
-    tau_psa = np.std(event_means_psa, axis=0)
-    phi_psa = np.std(intra_residuals_psa, axis=0)
-    sigma_tot_psa = np.sqrt(tau_psa ** 2 + phi_psa ** 2)
-
-    # Repeat for PGA
-    event_means_pga = []
-    intra_residuals_pga = []
-    for _, group in eq_groups:
-        res_pga = group['resid_pga'].values
-        ev_mean_pga = np.mean(res_pga)
-        event_means_pga.append(ev_mean_pga)
-        intra_residuals_pga.append(res_pga - ev_mean_pga)
-
-    event_means_pga = np.array(event_means_pga)
-    intra_residuals_pga = np.concatenate(intra_residuals_pga)
-
-    tau_pga = float(np.std(event_means_pga))
-    phi_pga = float(np.std(intra_residuals_pga))
-    sigma_tot_pga = float(np.sqrt(tau_pga ** 2 + phi_pga ** 2))
-
-    decomp = {
-        'period_idx': list(range(num_periods)),
-        'tau': tau_psa,
-        'phi': phi_psa,
-        'sigma_tot': sigma_tot_psa,
-        'tau_pga': tau_pga,
-        'phi_pga': phi_pga,
-        'sigma_tot_pga': sigma_tot_pga,
-    }
+    eq = residuals_df['EQID'].to_numpy()
+    psa = mixed_effects_sigma(np.vstack(residuals_df['resid_psa'].values), eq)
+    pga = mixed_effects_sigma(residuals_df['resid_pga'].to_numpy(dtype=float), eq)
     return pd.DataFrame({
         'period_idx': range(num_periods),
-        'tau': tau_psa,
-        'phi': phi_psa,
-        'sigma_tot': sigma_tot_psa,
+        'tau': psa['tau'],
+        'phi': psa['phi'],
+        'sigma_tot': psa['sigma'],
     }), {
-        'tau_pga': tau_pga,
-        'phi_pga': phi_pga,
-        'sigma_tot_pga': sigma_tot_pga,
+        'tau_pga': pga['tau'],
+        'phi_pga': pga['phi'],
+        'sigma_tot_pga': pga['sigma'],
     }
 
 

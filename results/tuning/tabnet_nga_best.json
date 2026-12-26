@@ -1,0 +1,19 @@
+{
+ "best_params": {
+  "n_d": 32,
+  "n_steps": 4,
+  "gamma": 1.0166689197872885,
+  "lambda_sparse": 3.4801561503881193e-05,
+  "n_independent": 3,
+  "n_shared": 2,
+  "momentum": 0.3755666452452099,
+  "lr": 0.012701273279044837,
+  "batch_size": 128,
+  "virtual_batch_size": 128,
+  "weight_decay": 1.76031347021214e-05,
+  "n_a": 32,
+  "seed": 42
+ },
+ "best_value": 0.09581475704908371,
+ "n_trials": 20
+}

@@ -1,23 +1,25 @@
 """
-Training engine, early stopping, and physics-informed fine-tuning for Seismic GNN.
-Reference: Cell 5 & Cell 11 of others/gnn/GNN.ipynb.
+Training routines for the Seismic GNN.
+
+Recipe shared with TabNet (see docs/comparison/protocol.md):
+  Stage 1  data MSE (+ optional light physics), higher LR, early stopping
+  Stage 2  data MSE + physics penalty, lower LR, early stopping on the same composite
+Transfer (regional) learning: stage A trains only the readout heads, stage B unfreezes
+everything with a smaller backbone LR; both are anchored to the source weights (L2-SP).
 """
 
 import copy
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch_geometric.loader import DataLoader
 
-from .loss import DualMSELoss, PhysicsPINNLoss
+from .loss import AnchorLoss, DualMSELoss, PhysicsPINNLoss
 
 
 class EarlyStopping:
-    """
-    Early stopping helper tracking validation loss with patience and checkpointing.
-    """
+    """Keeps the best state (lowest monitored value) and signals after `patience` bad epochs."""
 
     def __init__(self, patience: int = 15, min_delta: float = 1e-5):
         self.patience = patience
@@ -32,15 +34,35 @@ class EarlyStopping:
             self.counter = 0
             self.best_state = copy.deepcopy(model.state_dict())
             return False
-        else:
-            self.counter += 1
-            return self.counter >= self.patience
+        self.counter += 1
+        return self.counter >= self.patience
+
+
+def _std_targets(batch, ns, device):
+    y = (batch.y_psa - ns['y_mean'].to(device)) / ns['y_std'].to(device)
+    p = (batch.y_pga - ns['y_pga_mean'].to(device)) / ns['y_pga_std'].to(device)
+    return y, p
+
+
+def _data_loss(model, loader, ns, criterion, device) -> float:
+    """Node-weighted mean data loss over a loader (no grad)."""
+    model.eval()
+    tot, n = 0.0, 0
+    with torch.no_grad():
+        for batch in loader:
+            batch = batch.to(device)
+            psa, pga = model(batch.x, batch.edge_index, batch.edge_attr)
+            y, p = _std_targets(batch, ns, device)
+            loss, _, _ = criterion(psa, y, pga, p)
+            tot += loss.item() * batch.num_nodes
+            n += batch.num_nodes
+    return tot / max(n, 1)
 
 
 def train_gnn(
     model: nn.Module,
-    train_loader: DataLoader,
-    val_loader: DataLoader,
+    train_loader,
+    val_loader,
     norm_stats: Dict[str, torch.Tensor],
     epochs: int = 100,
     lr: float = 1e-3,
@@ -48,156 +70,161 @@ def train_gnn(
     patience: int = 15,
     alpha_psa: float = 1.0,
     alpha_pga: float = 1.0,
+    physics_fn: Optional[PhysicsPINNLoss] = None,
+    lambda_phys: float = 0.0,
+    anchors: Optional[List[Tuple[AnchorLoss, float]]] = None,
+    params: Optional[list] = None,
     verbose: bool = True,
     device: Optional[torch.device] = None,
 ) -> Tuple[Dict[str, List[float]], float, int]:
     """
-    Standard dual-headed training loop with ReduceLROnPlateau scheduler and Early Stopping.
+    Generic training loop with ReduceLROnPlateau and early stopping.
+
+    Objective per batch: data_MSE + lambda_phys * physics(model) + sum(w * anchor(model)).
+    Early stopping monitors val_data_MSE + lambda_phys * physics(model).
+    `params` may be a list of parameter groups (e.g. differential learning rates).
+    Returns (history, best monitored value, last epoch). The best state is restored.
     """
-    if device is None:
-        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
+    device = device or torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     model = model.to(device)
-    y_mean = norm_stats['y_mean'].to(device)
-    y_std = norm_stats['y_std'].to(device)
-    y_pga_mean = norm_stats['y_pga_mean'].to(device)
-    y_pga_std = norm_stats['y_pga_std'].to(device)
+    use_phys = physics_fn is not None and lambda_phys > 0
+    anchors = anchors or []
 
-    optimizer = optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5)
-    early_stopping = EarlyStopping(patience=patience)
+    optimizer = optim.Adam(params if params is not None else model.parameters(), lr=lr, weight_decay=weight_decay)
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=max(3, patience // 3))
+    stopper = EarlyStopping(patience=patience)
     criterion = DualMSELoss(alpha_psa=alpha_psa, alpha_pga=alpha_pga)
-
-    history: Dict[str, List[float]] = {'train': [], 'train_psa': [], 'train_pga': [], 'val': []}
-
-    total_train_nodes = sum(d.num_nodes for d in train_loader.dataset)
-    total_val_nodes = sum(d.num_nodes for d in val_loader.dataset)
-    stopped_at_epoch = epochs
-
-    if verbose:
-        print(f"{'Epoch':>6} | {'Train MSE':>10} | {'Val MSE':>10}")
-        print("-" * 33)
+    history: Dict[str, List[float]] = {'train': [], 'train_data': [], 'val': [], 'val_data': [], 'phys': []}
+    stopped = epochs
 
     for epoch in range(1, epochs + 1):
         model.train()
-        train_loss_accum = 0.0
-        train_loss_psa_accum = 0.0
-        train_loss_pga_accum = 0.0
-
+        tot, tot_data, n = 0.0, 0.0, 0
         for batch in train_loader:
             batch = batch.to(device)
             optimizer.zero_grad()
-
-            psa_pred, pga_pred = model(batch.x, batch.edge_index, batch.edge_attr)
-
-            # Standardize targets
-            y_scaled = ((batch.y_psa - y_mean) / y_std).float()
-            pga_scaled = ((batch.y_pga - y_pga_mean) / y_pga_std).float()
-
-            loss, loss_psa, loss_pga = criterion(psa_pred, y_scaled, pga_pred, pga_scaled)
+            psa, pga = model(batch.x, batch.edge_index, batch.edge_attr)
+            y, p = _std_targets(batch, norm_stats, device)
+            data_loss, _, _ = criterion(psa, y, pga, p)
+            loss = data_loss
+            if use_phys:
+                loss = loss + lambda_phys * physics_fn(model)
+            for anchor_fn, w in anchors:
+                loss = loss + w * anchor_fn(model)
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             optimizer.step()
+            tot += loss.item() * batch.num_nodes
+            tot_data += data_loss.item() * batch.num_nodes
+            n += batch.num_nodes
 
-            train_loss_accum += loss.item() * batch.num_nodes
-            train_loss_psa_accum += loss_psa.item() * batch.num_nodes
-            train_loss_pga_accum += loss_pga.item() * batch.num_nodes
+        val_data = _data_loss(model, val_loader, norm_stats, criterion, device)
+        phys = 0.0
+        if use_phys:                           # fixed probe grid -> deterministic monitor
+            model.eval()
+            physics_fn.eval()
+            with torch.no_grad():
+                phys = float(physics_fn(model))
+            physics_fn.train()
+        monitored = val_data + lambda_phys * phys
+        scheduler.step(monitored)
 
-        epoch_train_loss = train_loss_accum / total_train_nodes
-        epoch_train_psa = train_loss_psa_accum / total_train_nodes
-        epoch_train_pga = train_loss_pga_accum / total_train_nodes
-
-        # Validation pass
-        model.eval()
-        val_loss_accum = 0.0
-        with torch.no_grad():
-            for batch in val_loader:
-                batch = batch.to(device)
-                psa_pred, pga_pred = model(batch.x, batch.edge_index, batch.edge_attr)
-
-                y_scaled = ((batch.y_psa - y_mean) / y_std).float()
-                pga_scaled = ((batch.y_pga - y_pga_mean) / y_pga_std).float()
-
-                loss, _, _ = criterion(psa_pred, y_scaled, pga_pred, pga_scaled)
-                val_loss_accum += loss.item() * batch.num_nodes
-
-        epoch_val_loss = val_loss_accum / total_val_nodes
-        scheduler.step(epoch_val_loss)
-
-        history['train'].append(epoch_train_loss)
-        history['train_psa'].append(epoch_train_psa)
-        history['train_pga'].append(epoch_train_pga)
-        history['val'].append(epoch_val_loss)
-
-        if verbose and (epoch % 10 == 0 or epoch == 1):
-            print(f"{epoch:>6} | {epoch_train_loss:>10.6f} | {epoch_val_loss:>10.6f}")
-
-        if early_stopping.step(epoch_val_loss, model):
+        history['train'].append(tot / n)
+        history['train_data'].append(tot_data / n)
+        history['val'].append(monitored)
+        history['val_data'].append(val_data)
+        history['phys'].append(phys)
+        if verbose and (epoch == 1 or epoch % 10 == 0):
+            print(f"Epoch {epoch:4d} | train {tot / n:.4f} | val data {val_data:.4f} | phys {phys:.5f}")
+        if stopper.step(monitored, model):
+            stopped = epoch
             if verbose:
-                print(f"Early stopping triggered at epoch {epoch}")
-            stopped_at_epoch = epoch
+                print(f"Early stopping at epoch {epoch} (best monitored {stopper.best_val:.4f})")
             break
 
-    if early_stopping.best_state is not None:
-        model.load_state_dict(early_stopping.best_state)
-
-    return history, early_stopping.best_val, stopped_at_epoch
+    if stopper.best_state is not None:
+        model.load_state_dict(stopper.best_state)
+    return history, stopper.best_val, stopped
 
 
 def finetune_pinn(
     model: nn.Module,
-    train_loader: DataLoader,
+    train_loader,
     norm_stats: Dict[str, torch.Tensor],
     epochs: int = 20,
     lr: float = 5e-4,
     weight_decay: float = 1e-4,
     alpha: float = 5.0,
+    val_loader=None,
+    patience: int = 15,
+    periods: Optional[list] = None,
     verbose: bool = True,
     device: Optional[torch.device] = None,
 ) -> nn.Module:
     """
-    Physics-informed fine-tuning loop enforcing soil amplification and fault mechanism ordering.
+    Physics-informed fine-tuning (stage 2) on a copy of `model`.
+    Uses the correct PSA *and* PGA target statistics for the physics probes.
+    With a val_loader the best composite epoch is restored; without one the final
+    epoch is returned (kept for backward compatibility).
     """
-    if device is None:
-        device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
+    device = device or torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     ft_model = copy.deepcopy(model).to(device)
-    ft_optimizer = optim.Adam(ft_model.parameters(), lr=lr, weight_decay=weight_decay)
-
-    y_mean = norm_stats['y_mean'].to(device)
-    y_std = norm_stats['y_std'].to(device)
-    y_pga_mean = norm_stats['y_pga_mean'].to(device)
-    y_pga_std = norm_stats['y_pga_std'].to(device)
-    e_mean = norm_stats['e_mean'].to(device)
-
-    data_criterion = DualMSELoss(alpha_psa=1.0, alpha_pga=1.0)
-    pinn_criterion = PhysicsPINNLoss(y_mean=y_mean, y_std=y_std, e_mean=e_mean).to(device)
-
-    ft_model.train()
-    for ep in range(epochs):
-        total_data = 0.0
-        total_phys = 0.0
-        n_b = len(train_loader)
-
-        for batch in train_loader:
-            batch = batch.to(device)
-            ft_optimizer.zero_grad()
-
-            psa_pred, pga_pred = ft_model(batch.x, batch.edge_index, batch.edge_attr)
-
-            y_scaled = ((batch.y_psa - y_mean) / y_std).float()
-            pga_scaled = ((batch.y_pga - y_pga_mean) / y_pga_std).float()
-
-            loss_data, _, _ = data_criterion(psa_pred, y_scaled, pga_pred, pga_scaled)
-            loss_phys = pinn_criterion(ft_model)
-
-            loss = loss_data + (alpha * loss_phys)
-            loss.backward()
-            ft_optimizer.step()
-
-            total_data += loss_data.item()
-            total_phys += loss_phys.item()
-
-        if verbose and ((ep + 1) % 5 == 0 or ep == 0):
-            print(f"FT Epoch {ep+1:02d}/{epochs} | Data MSE: {total_data/n_b:.4f} | Phys Penalty: {total_phys/n_b:.4f}")
-
+    phys = PhysicsPINNLoss(norm_stats['y_mean'], norm_stats['y_std'], norm_stats['e_mean'],
+                           norm_stats['y_pga_mean'], norm_stats['y_pga_std'], periods=periods).to(device)
+    train_gnn(ft_model, train_loader, val_loader if val_loader is not None else train_loader, norm_stats,
+              epochs=epochs, lr=lr, weight_decay=weight_decay,
+              patience=patience if val_loader is not None else epochs + 1,
+              physics_fn=phys, lambda_phys=alpha, verbose=verbose, device=device)
     return ft_model
+
+
+BACKBONE = ['conv1', 'conv2', 'conv3', 'edge_nn1', 'edge_nn2', 'edge_nn3']
+HEADS = ['readout_psa', 'readout_pga']
+
+
+def train_gnn_transfer(
+    source_model: nn.Module,
+    train_loader,
+    val_loader,
+    norm_stats: Dict[str, torch.Tensor],
+    physics_fn: Optional[PhysicsPINNLoss],
+    lambda_phys: float = 1.0,
+    head_epochs: int = 60,
+    full_epochs: int = 60,
+    head_lr: float = 1e-3,
+    backbone_lr: float = 5e-5,
+    full_head_lr: float = 2e-4,
+    lambda_anchor_backbone: float = 1.0,
+    lambda_anchor_head: float = 0.1,
+    patience: int = 15,
+    verbose: bool = False,
+    device: Optional[torch.device] = None,
+) -> nn.Module:
+    """
+    Two-stage regional transfer of a pre-trained GNN.
+    `norm_stats` must be the SOURCE model's statistics (inputs, edges and targets), so the
+    transferred model starts exactly at the source predictions.
+    """
+    device = device or torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    model = copy.deepcopy(source_model).to(device)
+    anchor_bb = AnchorLoss(source_model, BACKBONE)
+    anchor_hd = AnchorLoss(source_model, HEADS)
+
+    # Stage A: heads only
+    for name, p in model.named_parameters():
+        p.requires_grad = any(h in name for h in HEADS)
+    train_gnn(model, train_loader, val_loader, norm_stats, epochs=head_epochs, lr=head_lr,
+              patience=patience, physics_fn=physics_fn, lambda_phys=lambda_phys,
+              anchors=[(anchor_hd, lambda_anchor_head)],
+              params=[p for p in model.parameters() if p.requires_grad], verbose=verbose, device=device)
+
+    # Stage B: everything, small backbone LR, anchored
+    for p in model.parameters():
+        p.requires_grad = True
+    groups = [{'params': [p for n, p in model.named_parameters() if any(b in n for b in BACKBONE)], 'lr': backbone_lr},
+              {'params': [p for n, p in model.named_parameters() if not any(b in n for b in BACKBONE)], 'lr': full_head_lr}]
+    train_gnn(model, train_loader, val_loader, norm_stats, epochs=full_epochs, lr=full_head_lr,
+              patience=patience, physics_fn=physics_fn, lambda_phys=lambda_phys,
+              anchors=[(anchor_bb, lambda_anchor_backbone), (anchor_hd, lambda_anchor_head)],
+              params=groups, verbose=verbose, device=device)
+    return model

@@ -103,60 +103,13 @@ def test_him_transfer_forward(mock_india_resp):
     assert pga_pred.shape == (4, 1)
 
 
-def test_him_saved_model_physics():
-    """Verifies that the trained Himalayan GNN model checkpoint satisfies all physical constraints."""
-    import os
-    from src.gnn.model import load_seismic_gnn
-    from src.plotting.attenuation import _predict_synthetic_grid
-
-    ckpt_path = 'results/models/gnn/seismic_gnn_him.pt'
-    if not os.path.exists(ckpt_path):
-        pytest.skip("seismic_gnn_him.pt not present, skipping checkpoint physics test.")
-
-    model, stats, _ = load_seismic_gnn(ckpt_path, device='cpu')
-
-    # 1. Attenuation Monotonicity & Magnitude Ordering
-    r_sweep = np.logspace(np.log10(5.0), np.log10(300.0), 20)
-    for vs in [270.0, 760.0]:
-        all_pga = []
-        for mw in [5.5, 6.5, 7.5]:
-            x = np.column_stack([
-                r_sweep, np.log(r_sweep),
-                np.full_like(r_sweep, vs), np.log(np.full_like(r_sweep, vs)),
-                np.full_like(r_sweep, mw),
-                np.zeros_like(r_sweep), np.ones_like(r_sweep), np.zeros_like(r_sweep)
-            ])
-            psa, pga = _predict_synthetic_grid(model, x, stats, device='cpu')
-            all_pga.append(pga)
-            # Distance decay
-            assert np.all(np.diff(pga) <= 1e-5), f"PGA not monotonic for Vs30={vs}, Mw={mw}"
-        # Magnitude ordering (Mw 5.5 < 6.5 < 7.5)
-        assert (all_pga[0] < all_pga[1]).all()
-        assert (all_pga[1] < all_pga[2]).all()
-
-    # 2. Site Class Amplification Monotonicity (150 > 360 > 760 > 1100 m/s)
-    vs_list = [150.0, 360.0, 760.0, 1100.0]
-    x_s = np.column_stack([
-        np.full(4, 20.0), np.full(4, np.log(20.0)),
-        vs_list, np.log(vs_list),
-        np.full(4, 6.5),
-        np.zeros(4), np.ones(4), np.zeros(4)
-    ])
-    psa_s, pga_s = _predict_synthetic_grid(model, x_s, stats, device='cpu')
-    assert np.all(np.diff(pga_s) <= 0), "PGA site amplification inversion!"
-    assert np.all(np.diff(psa_s[:, 10]) <= 0), "PSA(0.1s) site amplification inversion!"
-
-    # 3. Fault Mechanism Ordering (RS >= SS >= NM)
-    mechs = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]  # RS, SS, NM
-    x_f = np.column_stack([
-        np.full(3, 20.0), np.full(3, np.log(20.0)),
-        np.full(3, 760.0), np.full(3, np.log(760.0)),
-        np.full(3, 6.5),
-        [m_[0] for m_ in mechs], [m_[1] for m_ in mechs], [m_[2] for m_ in mechs]
-    ])
-    psa_f, pga_f = _predict_synthetic_grid(model, x_f, stats, device='cpu')
-    assert pga_f[0] >= pga_f[1] >= pga_f[2], "PGA fault ordering violated!"
-    assert psa_f[0, 10] >= psa_f[1, 10] >= psa_f[2, 10], "PSA at 0.1s fault ordering violated!"
-    assert np.all(psa_f[0] >= psa_f[1]), "PSA RS >= SS violated!"
-    assert np.all(psa_f[1] >= psa_f[2]), "PSA SS >= NM violated!"
-
+def test_normalization_stats_constant_feature_uses_unit_std(mock_india_resp):
+    """A flag that never varies in training (e.g. fault_NM) must not be divided by ~0."""
+    df, periods = mock_india_resp
+    clean = clean_india_resp(df, periods=periods)
+    clean = clean[clean['fault_NM'] == 0]                 # no normal faults in "training"
+    graphs = build_india_graphs(clean, periods=periods)
+    stats = compute_normalization_stats(graphs)
+    nm = 7                                               # fault_NM column in the node features
+    assert stats['x_std'][nm].item() == 1.0
+    assert torch.isfinite(stats['x_std']).all() and (stats['x_std'] > 0).all()

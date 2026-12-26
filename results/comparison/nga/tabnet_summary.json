@@ -1,0 +1,62 @@
+{
+ "n_records": 2200,
+ "n_events": 61,
+ "psa_rmse_ln": 0.9571719567566003,
+ "psa_rmse_log10": 0.41569449905192946,
+ "psa_bias_ln": 0.11485634525955112,
+ "psa_r2_per_period": 0.8506006679036011,
+ "psa_r2_pooled": 0.8763299137448219,
+ "pga_rmse_ln": 0.9822314697747035,
+ "pga_rmse_log10": 0.4265777072748744,
+ "pga_bias_ln": 0.16762165164083276,
+ "pga_r2": 0.8438062761569894,
+ "pga_tau": 0.7666096579516424,
+ "pga_phi": 0.7524279195367788,
+ "pga_sigma": 1.0741685816310116,
+ "psa_tau_mean": 0.7478896477342164,
+ "psa_phi_mean": 0.7678528271185441,
+ "psa_sigma_mean": 1.078286671193866,
+ "model": "tabnet",
+ "cfg": {
+  "n_d": 32,
+  "n_steps": 4,
+  "gamma": 1.0166689197872885,
+  "lambda_sparse": 3.4801561503881193e-05,
+  "n_independent": 3,
+  "n_shared": 2,
+  "momentum": 0.3755666452452099,
+  "lr": 0.012701273279044837,
+  "batch_size": 128,
+  "virtual_batch_size": 128,
+  "weight_decay": 1.76031347021214e-05,
+  "n_a": 32,
+  "seed": 42
+ },
+ "lambda_phys": 100.0,
+ "n_params": 142528,
+ "train_time_s": 2257.6,
+ "physics": {
+  "P1_distance_decay": 1.0,
+  "P2_distance_curvature": 0.9630991397908691,
+  "P3_magnitude_scaling": 0.9841410726026111,
+  "P5_magnitude_distance_scaling": 0.9624385585924048,
+  "P4_magnitude_saturation": 0.9756576756576757,
+  "P6_site_amplification": 1.0,
+  "P7_short_period_limit": 1.0,
+  "mean_pass_rate": 0.9836194923776516
+ },
+ "lambda_search": [
+  {
+   "lambda": 100.0,
+   "val_rmse_ln": 0.828246846047245,
+   "min_pass_rate": 0.9624385585924048,
+   "compliant": false
+  },
+  {
+   "lambda": 300.0,
+   "val_rmse_ln": 0.8418492035048063,
+   "min_pass_rate": 0.946087246087246,
+   "compliant": false
+  }
+ ]
+}

@@ -1,5 +1,8 @@
 # Physics-Informed (PINN) Calibration Guide
 
+> **Superseded (v2, Dec 2026).** This page documents the v1 implementation. The physics penalty is now the shared, zero-margin GMM rule set in [docs/comparison/physics_constraints.md](../comparison/physics_constraints.md) (no fault-ordering constraint), and attenuation plots come from `src/plotting/comparison.py`. Kept for history.
+
+
 This document details the seismological physics constraints and synthetic probing mechanics implemented in [`src/gnn/loss.py`](../../src/gnn/loss.py) and [`src/gnn/trainer.py`](../../src/gnn/trainer.py).
 
 ---

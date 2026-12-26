@@ -50,6 +50,8 @@ def build_tabnet_regressor(
         gamma=cfg.get('gamma', 1.3),
         lambda_sparse=cfg.get('lambda_sparse', 1e-3),
         momentum=cfg.get('momentum', 0.02),
+        n_independent=cfg.get('n_independent', 2),
+        n_shared=cfg.get('n_shared', 2),
         optimizer_fn=torch.optim.Adam,
         optimizer_params={'lr': cfg.get('lr', 3e-3)},
         seed=cfg.get('seed', 42),
@@ -58,6 +60,10 @@ def build_tabnet_regressor(
         input_dim=input_dim,
         output_dim=output_dim,
     )
+
+    # Ghost-BatchNorm chunk size is a fit() argument in pytorch-tabnet, not an init
+    # argument, so it is set on the instance before the network is built.
+    model.virtual_batch_size = int(cfg.get('virtual_batch_size', 128))
 
     # Initialize PyTorch network internally
     model._set_network()
@@ -90,6 +96,7 @@ def save_tabnet_bundle(
         'model_name': model_name,
         'input_dim': int(model.input_dim),
         'output_dim': int(model.output_dim),
+        'virtual_batch_size': int(getattr(model, 'virtual_batch_size', 128)),
     }
     for k, v in norm_stats.items():
         if isinstance(v, np.ndarray):
@@ -135,7 +142,13 @@ def load_tabnet_bundle(
         'gamma': init_params.get('gamma', 1.3),
         'lambda_sparse': init_params.get('lambda_sparse', 1e-3),
         'momentum': init_params.get('momentum', 0.02),
+        'n_independent': init_params.get('n_independent', 2),
+        'n_shared': init_params.get('n_shared', 2),
     }
+    meta_file = zip_path.parent / f"{zip_path.stem}_metadata.json"
+    if meta_file.exists():
+        with open(meta_file, 'r', encoding='utf-8') as f:
+            cfg['virtual_batch_size'] = json.load(f).get('virtual_batch_size', 128)
 
     model = build_tabnet_regressor(cfg, input_dim=input_dim, output_dim=output_dim, device=device)
     model.load_model(str(zip_path))

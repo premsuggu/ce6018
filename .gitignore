@@ -12,3 +12,10 @@ resources/
 venv
 tabnetv2
 scratch/
+# The '*test*' rule above also matches the test suite; re-include it explicitly.
+!tests/
+!tests/**
+__pycache__/
+
+# Regenerable cleaned-data cache (src/pipelines/nga.py)
+results/cache/

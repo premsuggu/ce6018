@@ -386,3 +386,15 @@ flowchart LR
    - Create `tabnet_him.ipynb` with an identical cell flow and evaluation suite as `tabnet_nga.ipynb`.
    - Output all 10 diagnostic figures into `results/plots/tabnet_him/`.
    - Serialize transfer checkpoints into `results/models/tabnet/final_transfer_model.zip`.
+
+## Milestone 4: v2 rework (shared protocol, GMM physics), Dec 2026
+
+See [docs/comparison/work_log.md](../comparison/work_log.md) and [docs/comparison/README.md](../comparison/README.md).
+TabNet-specific changes:
+- physics loss bugs fixed (the magnitude term used the distance difference; no normal-fault magnitude probes;
+  `loss_curv` was not a curvature); replaced by the shared P1–P7 rules with randomised probes;
+- the "100 % physics pass" of October covered only PGA for strike-slip. On the full audit TabNet now
+  reaches a worst-rule 96.2 % (NGA) and 95.1 % (Himalaya), below the GNN's ≥ 98 %;
+- Optuna-tuned (n_d = n_a = 32, 4 steps); NGA test PSA ln-RMSE 0.957, R² 0.851;
+- Himalaya transfer (new, `tabnet_him.ipynb`): R² per period 0.47; PGA fails on small, distant, hard-rock
+  records (R² −0.32).

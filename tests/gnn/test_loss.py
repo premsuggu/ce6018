@@ -58,10 +58,15 @@ def test_physics_pinn_loss_mock():
     y_std = torch.ones(5)
     e_mean = torch.zeros(3)
 
-    pinn_loss = PhysicsPINNLoss(y_mean, y_std, e_mean)
+    pinn_loss = PhysicsPINNLoss(y_mean, y_std, e_mean, torch.zeros(1), torch.ones(1))
     model = SeismicGNN(node_in=8, edge_dim=3, hidden1=16, hidden2=8, num_outputs=5)
 
     loss_val = pinn_loss(model)
     assert isinstance(loss_val, torch.Tensor)
     assert loss_val.ndim == 0
     assert loss_val.item() >= 0.0
+    assert 'P1_distance_decay' in pinn_loss.last_logs
+    # no fault-mechanism ordering term (empirical, not physics)
+    assert not any('fault' in k for k in pinn_loss.last_logs)
+    loss_val.backward()
+    assert any(p.grad is not None for p in model.parameters())

@@ -1,10 +1,15 @@
 """
-Custom PyTorch training loops for TabNet with physics-informed regularization
-and 2-stage training architecture (Supervised Pretraining -> PINN Calibration).
-Tracks learning rate schedules, validation loss, and early stopping.
+Training loops for TabNet's internal PyTorch network.
+
+Recipe shared with the GNN (docs/comparison/protocol.md):
+  Stage 1  data MSE (+ optional light physics), higher LR, early stopping
+  Stage 2  data MSE + physics penalty, lower LR, early stopping on the same composite
+Transfer learning: stage A trains only the output mapping, stage B fine-tunes all
+weights with a small LR; both are anchored (L2-SP) to the source weights.
 """
 
-from typing import Any, Dict, List, Optional, Tuple, Union
+import copy
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -13,12 +18,13 @@ import torch.nn as nn
 from pytorch_tabnet.tab_model import TabNetRegressor
 from torch.utils.data import DataLoader, TensorDataset
 
+from ..common.features import period_seconds
 from .dataset import TabNetDataBundle
-from .loss import LogDomainMSELoss, SpectralSmoothnessLoss, TabNetPhysicsLoss
+from .loss import SpectralSmoothnessLoss, TabNetPhysicsLoss
 
 
 class EarlyStopping:
-    """Monitors validation loss and preserves the optimal state dictionary."""
+    """Monitors a validation value and keeps the best network state."""
 
     def __init__(self, patience: int = 15, min_delta: float = 1e-4):
         self.patience = patience
@@ -44,12 +50,127 @@ class EarlyStopping:
             model_network.load_state_dict(self.best_state)
 
 
+class ParamAnchor(nn.Module):
+    """L2-SP anchor: mean squared distance of (selected) network parameters from a reference state."""
+
+    def __init__(self, network: nn.Module, prefixes: Optional[List[str]] = None):
+        super().__init__()
+        self.ref = {n: p.detach().clone() for n, p in network.named_parameters()
+                    if prefixes is None or any(n.startswith(pf) for pf in prefixes)}
+
+    def forward(self, network: nn.Module) -> torch.Tensor:
+        loss, n = None, 0
+        for name, p in network.named_parameters():
+            if name in self.ref:
+                term = torch.sum((p - self.ref[name].to(p.device)) ** 2)
+                loss = term if loss is None else loss + term
+                n += p.numel()
+        return loss / max(n, 1) if loss is not None else torch.zeros(())
+
+
+def _run_stage(
+    network: nn.Module,
+    bundle: TabNetDataBundle,
+    stage: int,
+    epochs: int,
+    lr: float,
+    weight_decay: float,
+    batch_size: int,
+    patience: int,
+    physics_loss_fn: Optional[TabNetPhysicsLoss],
+    lambda_phys: float,
+    smoothness_fn: Optional[SpectralSmoothnessLoss],
+    lambda_smooth: float,
+    anchors: Optional[List[Tuple[ParamAnchor, float]]],
+    param_groups: Optional[list],
+    device: str,
+    verbose: bool,
+    epoch_offset: int = 0,
+) -> List[dict]:
+    """One training stage with AdamW, ReduceLROnPlateau, grad clipping and early stopping."""
+    loader = DataLoader(TensorDataset(torch.tensor(bundle.X_train), torch.tensor(bundle.y_train)),
+                        batch_size=batch_size, shuffle=True)
+    X_val = torch.tensor(bundle.X_val, device=device)
+    y_val = torch.tensor(bundle.y_val, device=device)
+    use_phys = physics_loss_fn is not None and lambda_phys > 0
+    use_smooth = smoothness_fn is not None and lambda_smooth > 0
+    anchors = anchors or []
+
+    opt = torch.optim.AdamW(param_groups if param_groups is not None else network.parameters(),
+                            lr=lr, weight_decay=weight_decay)
+    sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode='min', factor=0.6,
+                                                       patience=max(3, patience // 3), min_lr=1e-6)
+    stopper = EarlyStopping(patience=patience, min_delta=1e-4)
+    records = []
+
+    for ep in range(1, epochs + 1):
+        network.train()
+        sums = np.zeros(4)  # data, smooth, phys, total
+        nb = 0
+        for xb, yb in loader:
+            if xb.size(0) < 2:
+                continue
+            xb, yb = xb.to(device), yb.to(device)
+            opt.zero_grad()
+            yp = network(xb)
+            yp = yp[0] if isinstance(yp, tuple) else yp
+            data = torch.mean((yp - yb) ** 2)
+            smooth = smoothness_fn(yp, is_scaled=True) if use_smooth else torch.zeros((), device=device)
+            phys = physics_loss_fn(network)[0] if use_phys else torch.zeros((), device=device)
+            loss = data + lambda_smooth * smooth + lambda_phys * phys
+            for anchor, w in anchors:
+                loss = loss + w * anchor(network)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(network.parameters(), max_norm=2.0)
+            opt.step()
+            sums += [data.item(), smooth.item(), phys.item(), loss.item()]
+            nb += 1
+        sums /= max(nb, 1)
+
+        network.eval()
+        with torch.no_grad():
+            vyp = network(X_val)
+            vyp = vyp[0] if isinstance(vyp, tuple) else vyp
+            v_data = float(torch.mean((vyp - y_val) ** 2))
+            v_smooth = float(smoothness_fn(vyp, is_scaled=True)) if use_smooth else 0.0
+            if use_phys:                       # fixed probe grid -> deterministic monitor
+                physics_loss_fn.eval()
+                v_phys = float(physics_loss_fn(network)[0])
+                physics_loss_fn.train()
+            else:
+                v_phys = 0.0
+        v_total = v_data + lambda_smooth * v_smooth + lambda_phys * v_phys
+        lr_now = opt.param_groups[0]['lr']
+        sched.step(v_total)
+
+        records.append({'epoch': epoch_offset + ep, 'stage': stage,
+                        'train_data_loss': sums[0], 'train_smooth_loss': sums[1],
+                        'train_phys_loss': sums[2], 'train_total_loss': sums[3],
+                        'val_data_loss': v_data, 'val_smooth_loss': v_smooth,
+                        'val_phys_loss': v_phys, 'val_total_loss': v_total, 'lr': lr_now})
+        if verbose and (ep == 1 or ep % 10 == 0):
+            print(f"[Stage {stage}] Epoch {ep:03d} | train {sums[3]:.4f} | val data {v_data:.4f} "
+                  f"| phys {v_phys:.5f} | lr {lr_now:.1e}")
+        if stopper(v_total, network):
+            if verbose:
+                print(f"[Stage {stage}] early stop at epoch {ep}")
+            break
+    stopper.restore(network)
+    return records
+
+
+def _smoothness(bundle: TabNetDataBundle, device: str) -> SpectralSmoothnessLoss:
+    stats = bundle.get_scaler_stats()
+    return SpectralSmoothnessLoss(stats['y_mean'], stats['y_std'], sa_start_idx=1,
+                                  periods_s=period_seconds(bundle.periods)).to(device)
+
+
 def train_tabnet_with_physics(
     model: TabNetRegressor,
     bundle: TabNetDataBundle,
     physics_loss_fn: Optional[TabNetPhysicsLoss] = None,
     lambda_phys: float = 0.20,
-    lambda_smooth: float = 0.02,
+    lambda_smooth: float = 0.0,
     epochs: int = 80,
     batch_size: int = 256,
     lr: float = 3e-3,
@@ -58,134 +179,15 @@ def train_tabnet_with_physics(
     device: Optional[str] = None,
     verbose: bool = True,
 ) -> Tuple[TabNetRegressor, pd.DataFrame]:
-    """
-    Executes single-stage physics-informed training on TabNet's internal PyTorch network.
-    Maintained for direct single-phase training and backward test compatibility.
-    """
-    if device is None:
-        device = 'cuda' if torch.cuda.is_available() else 'cpu'
-
+    """Single-stage training: data MSE (+ smoothness) + lambda_phys * physics."""
+    device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
     model.network.to(device)
     if physics_loss_fn is not None:
         physics_loss_fn.to(device)
-
-    stats = bundle.get_scaler_stats()
-    smoothness_fn = SpectralSmoothnessLoss(
-        scaler_y_mean=stats['y_mean'],
-        scaler_y_std=stats['y_std'],
-        sa_start_idx=1,
-    ).to(device)
-
-    train_ds = TensorDataset(
-        torch.tensor(bundle.X_train, dtype=torch.float32),
-        torch.tensor(bundle.y_train, dtype=torch.float32),
-    )
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
-
-    X_val_t = torch.tensor(bundle.X_val, dtype=torch.float32, device=device)
-    y_val_t = torch.tensor(bundle.y_val, dtype=torch.float32, device=device)
-
-    optimizer = torch.optim.AdamW(model.network.parameters(), lr=lr, weight_decay=weight_decay)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode='min', factor=0.6, patience=6, min_lr=1e-6
-    )
-    early_stopping = EarlyStopping(patience=patience, min_delta=1e-4)
-
-    history_records = []
-
-    for epoch in range(1, epochs + 1):
-        model.network.train()
-        train_data_loss = 0.0
-        train_smooth_loss = 0.0
-        train_phys_loss = 0.0
-        train_total_loss = 0.0
-        num_batches = 0
-
-        for xb, yb in train_loader:
-            if xb.size(0) < 2:
-                continue
-            xb, yb = xb.to(device), yb.to(device)
-
-            optimizer.zero_grad()
-
-            yp = model.network(xb)
-            yp = yp[0] if isinstance(yp, tuple) else yp
-
-            batch_data_loss = torch.mean((yp - yb) ** 2)
-            batch_smooth_loss = smoothness_fn(yp, is_scaled=True)
-
-            batch_loss = batch_data_loss + lambda_smooth * batch_smooth_loss
-
-            if physics_loss_fn is not None and lambda_phys > 0:
-                batch_phys_loss, _ = physics_loss_fn(model.network)
-                batch_loss = batch_loss + lambda_phys * batch_phys_loss
-            else:
-                batch_phys_loss = torch.tensor(0.0, device=device)
-
-            batch_loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.network.parameters(), max_norm=2.0)
-            optimizer.step()
-
-            train_data_loss += float(batch_data_loss.item())
-            train_smooth_loss += float(batch_smooth_loss.item())
-            train_phys_loss += float(batch_phys_loss.item())
-            train_total_loss += float(batch_loss.item())
-            num_batches += 1
-
-        train_data_loss /= max(1, num_batches)
-        train_smooth_loss /= max(1, num_batches)
-        train_phys_loss /= max(1, num_batches)
-        train_total_loss /= max(1, num_batches)
-
-        # Validation step
-        model.network.eval()
-        with torch.no_grad():
-            vyp = model.network(X_val_t)
-            vyp = vyp[0] if isinstance(vyp, tuple) else vyp
-            val_data_loss = float(torch.mean((vyp - y_val_t) ** 2).item())
-            val_smooth_loss = float(smoothness_fn(vyp, is_scaled=True).item())
-
-            val_total_loss = val_data_loss + lambda_smooth * val_smooth_loss
-            if physics_loss_fn is not None and lambda_phys > 0:
-                val_phys_loss_t, _ = physics_loss_fn(model.network)
-                val_phys_loss = float(val_phys_loss_t.item())
-                val_total_loss = val_total_loss + lambda_phys * val_phys_loss
-            else:
-                val_phys_loss = 0.0
-
-        current_lr = optimizer.param_groups[0]['lr']
-        scheduler.step(val_total_loss)
-
-        record = {
-            'epoch': epoch,
-            'train_data_loss': train_data_loss,
-            'train_smooth_loss': train_smooth_loss,
-            'train_phys_loss': train_phys_loss,
-            'train_total_loss': train_total_loss,
-            'val_data_loss': val_data_loss,
-            'val_smooth_loss': val_smooth_loss,
-            'val_phys_loss': val_phys_loss,
-            'val_total_loss': val_total_loss,
-            'lr': current_lr,
-        }
-        history_records.append(record)
-
-        if verbose and (epoch == 1 or epoch % 10 == 0 or epoch == epochs):
-            print(
-                f"Epoch {epoch:03d} | "
-                f"Train: {train_total_loss:.4f} (Data: {train_data_loss:.4f}, Phys: {train_phys_loss:.4f}) | "
-                f"Val: {val_total_loss:.4f} (Data: {val_data_loss:.4f}, Phys: {val_phys_loss:.4f}) | "
-                f"LR: {current_lr:.2e}"
-            )
-
-        if early_stopping(val_total_loss, model.network):
-            if verbose:
-                print(f"Early stopping triggered at epoch {epoch}. Restoring best model state.")
-            break
-
-    early_stopping.restore(model.network)
-    history_df = pd.DataFrame(history_records)
-    return model, history_df
+    recs = _run_stage(model.network, bundle, 1, epochs, lr, weight_decay, batch_size, patience,
+                      physics_loss_fn, lambda_phys, _smoothness(bundle, device), lambda_smooth,
+                      None, None, device, verbose)
+    return model, pd.DataFrame(recs).drop(columns='stage')
 
 
 def train_tabnet_staged(
@@ -197,262 +199,68 @@ def train_tabnet_staged(
     batch_size: int = 256,
     stage1_lr: float = 3e-3,
     stage2_lr: float = 5e-4,
-    lambda_smooth: float = 0.02,
+    lambda_smooth: float = 0.0,
     lambda_phys: float = 2.0,
-    stage1_lambda_phys: float = 1.0,
+    stage1_lambda_phys: float = 0.0,
     patience: int = 15,
     weight_decay: float = 1e-4,
     device: Optional[str] = None,
     verbose: bool = True,
 ) -> Tuple[TabNetRegressor, pd.DataFrame]:
     """
-    Executes a 2-stage training regimen for TabNet:
-    - Stage 1: Supervised base pretraining with Spectral Smoothness and foundational Physics loss.
-               Allows TabNet's sparse attention masks to learn clean empirical ground motion
-               correlations while preventing non-physical dips or crossovers in data-sparse bins.
-    - Stage 2: PINN Calibration / Fine-Tuning with comprehensive physics constraints.
-               Gently warps representations with lower learning rate to eliminate physical
-               violations, enforce monotonic distance decay, and guarantee site amplification ordering.
+    Stage 1: data (+ stage1_lambda_phys * physics). Stage 2: data + lambda_phys * physics at a
+    lower LR. Each stage restores its best validation-composite state.
     """
-    if device is None:
-        device = 'cuda' if torch.cuda.is_available() else 'cpu'
-
+    device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
     model.network.to(device)
     if physics_loss_fn is not None:
         physics_loss_fn.to(device)
-
-    stats = bundle.get_scaler_stats()
-    smoothness_fn = SpectralSmoothnessLoss(
-        scaler_y_mean=stats['y_mean'],
-        scaler_y_std=stats['y_std'],
-        sa_start_idx=1,
-    ).to(device)
-
-    train_ds = TensorDataset(
-        torch.tensor(bundle.X_train, dtype=torch.float32),
-        torch.tensor(bundle.y_train, dtype=torch.float32),
-    )
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
-
-    X_val_t = torch.tensor(bundle.X_val, dtype=torch.float32, device=device)
-    y_val_t = torch.tensor(bundle.y_val, dtype=torch.float32, device=device)
-
-    all_records = []
-    global_epoch = 0
-
-    # =========================================================================
-    # STAGE 1: Supervised Base Pretraining with Smoothness and Physics Guidance
-    # =========================================================================
-    if verbose:
-        print("\n" + "=" * 70)
-        print("STAGE 1: Supervised Base Pretraining (Data MSE + Smoothness + Physics)")
-        print("=" * 70)
-
-    opt_stage1 = torch.optim.AdamW(model.network.parameters(), lr=stage1_lr, weight_decay=weight_decay)
-    sched_stage1 = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        opt_stage1, mode='min', factor=0.6, patience=5, min_lr=1e-6
-    )
-    es_stage1 = EarlyStopping(patience=patience, min_delta=1e-4)
-
-    for ep in range(1, stage1_epochs + 1):
-        global_epoch += 1
-        model.network.train()
-        train_data_loss = 0.0
-        train_smooth_loss = 0.0
-        train_phys_loss = 0.0
-        train_total_loss = 0.0
-        num_batches = 0
-
-        for xb, yb in train_loader:
-            if xb.size(0) < 2:
-                continue
-            xb, yb = xb.to(device), yb.to(device)
-
-            opt_stage1.zero_grad()
-            yp = model.network(xb)
-            yp = yp[0] if isinstance(yp, tuple) else yp
-
-            batch_data_loss = torch.mean((yp - yb) ** 2)
-            batch_smooth_loss = smoothness_fn(yp, is_scaled=True)
-            if physics_loss_fn is not None and stage1_lambda_phys > 0:
-                batch_phys_loss, _ = physics_loss_fn(model.network)
-            else:
-                batch_phys_loss = torch.tensor(0.0, device=device)
-
-            batch_loss = (
-                batch_data_loss +
-                lambda_smooth * batch_smooth_loss +
-                stage1_lambda_phys * batch_phys_loss
-            )
-
-            batch_loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.network.parameters(), max_norm=2.0)
-            opt_stage1.step()
-
-            train_data_loss += float(batch_data_loss.item())
-            train_smooth_loss += float(batch_smooth_loss.item())
-            train_phys_loss += float(batch_phys_loss.item())
-            train_total_loss += float(batch_loss.item())
-            num_batches += 1
-
-        train_data_loss /= max(1, num_batches)
-        train_smooth_loss /= max(1, num_batches)
-        train_phys_loss /= max(1, num_batches)
-        train_total_loss /= max(1, num_batches)
-
-        # Validation
-        model.network.eval()
-        with torch.no_grad():
-            vyp = model.network(X_val_t)
-            vyp = vyp[0] if isinstance(vyp, tuple) else vyp
-            val_data_loss = float(torch.mean((vyp - y_val_t) ** 2).item())
-            val_smooth_loss = float(smoothness_fn(vyp, is_scaled=True).item())
-            if physics_loss_fn is not None and stage1_lambda_phys > 0:
-                val_phys_loss_t, _ = physics_loss_fn(model.network)
-                val_phys_loss = float(val_phys_loss_t.item())
-            else:
-                val_phys_loss = 0.0
-            val_total_loss = val_data_loss + lambda_smooth * val_smooth_loss + stage1_lambda_phys * val_phys_loss
-
-        lr_curr = opt_stage1.param_groups[0]['lr']
-        sched_stage1.step(val_total_loss)
-
-        record = {
-            'epoch': global_epoch,
-            'stage': 1,
-            'train_data_loss': train_data_loss,
-            'train_smooth_loss': train_smooth_loss,
-            'train_phys_loss': train_phys_loss,
-            'train_total_loss': train_total_loss,
-            'val_data_loss': val_data_loss,
-            'val_smooth_loss': val_smooth_loss,
-            'val_phys_loss': val_phys_loss,
-            'val_total_loss': val_total_loss,
-            'lr': lr_curr,
-        }
-        all_records.append(record)
-
-        if verbose and (ep == 1 or ep % 10 == 0 or ep == stage1_epochs):
-            print(
-                f"[Stage 1] Epoch {ep:03d} | "
-                f"Train: {train_total_loss:.4f} (Data: {train_data_loss:.4f}, Phys: {train_phys_loss:.4f}) | "
-                f"Val: {val_total_loss:.4f} (Data: {val_data_loss:.4f}, Phys: {val_phys_loss:.4f}) | "
-                f"LR: {lr_curr:.2e}"
-            )
-
-        if es_stage1(val_total_loss, model.network):
-            if verbose:
-                print(f"[Stage 1] Early stopping triggered at epoch {ep}. Restoring best baseline weights.")
-            break
-
-    es_stage1.restore(model.network)
-
-    # =========================================================================
-    # STAGE 2: Physics-Informed (PINN) Calibration / Fine-Tuning
-    # =========================================================================
+    smooth = _smoothness(bundle, device)
+    recs = _run_stage(model.network, bundle, 1, stage1_epochs, stage1_lr, weight_decay, batch_size, patience,
+                      physics_loss_fn, stage1_lambda_phys, smooth, lambda_smooth, None, None, device, verbose)
     if physics_loss_fn is not None and stage2_epochs > 0:
-        if verbose:
-            print("\n" + "=" * 70)
-            print("STAGE 2: Physics-Informed (PINN) Fine-Tuning & Constraint Calibration")
-            print("=" * 70)
+        recs += _run_stage(model.network, bundle, 2, stage2_epochs, stage2_lr, weight_decay, batch_size,
+                           patience, physics_loss_fn, lambda_phys, smooth, lambda_smooth, None, None,
+                           device, verbose, epoch_offset=len(recs))
+    return model, pd.DataFrame(recs)
 
-        opt_stage2 = torch.optim.AdamW(model.network.parameters(), lr=stage2_lr, weight_decay=weight_decay)
-        sched_stage2 = torch.optim.lr_scheduler.ReduceLROnPlateau(
-            opt_stage2, mode='min', factor=0.6, patience=5, min_lr=1e-6
-        )
-        es_stage2 = EarlyStopping(patience=patience, min_delta=1e-4)
 
-        for ep in range(1, stage2_epochs + 1):
-            global_epoch += 1
-            model.network.train()
-            train_data_loss = 0.0
-            train_smooth_loss = 0.0
-            train_phys_loss = 0.0
-            train_total_loss = 0.0
-            num_batches = 0
+def train_tabnet_transfer(
+    model: TabNetRegressor,
+    bundle: TabNetDataBundle,
+    physics_loss_fn: Optional[TabNetPhysicsLoss],
+    lambda_phys: float = 1.0,
+    head_epochs: int = 60,
+    full_epochs: int = 60,
+    head_lr: float = 2e-3,
+    full_lr: float = 2e-4,
+    lambda_anchor: float = 1.0,
+    batch_size: int = 64,
+    patience: int = 15,
+    weight_decay: float = 1e-5,
+    device: Optional[str] = None,
+    verbose: bool = False,
+) -> Tuple[TabNetRegressor, pd.DataFrame]:
+    """
+    Regional transfer of a pre-trained TabNet (model must already hold source weights and
+    `bundle` must be built with the source scalers).
+      Stage A: only `tabnet.final_mapping` (the output layer) is trained.
+      Stage B: all weights, small LR, L2-SP anchor to the source weights.
+    """
+    device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+    net = model.network.to(device)
+    if physics_loss_fn is not None:
+        physics_loss_fn.to(device)
+    anchor = ParamAnchor(net)
 
-            for xb, yb in train_loader:
-                if xb.size(0) < 2:
-                    continue
-                xb, yb = xb.to(device), yb.to(device)
-
-                opt_stage2.zero_grad()
-                yp = model.network(xb)
-                yp = yp[0] if isinstance(yp, tuple) else yp
-
-                batch_data_loss = torch.mean((yp - yb) ** 2)
-                batch_smooth_loss = smoothness_fn(yp, is_scaled=True)
-                batch_phys_loss, _ = physics_loss_fn(model.network)
-
-                batch_loss = (
-                    batch_data_loss +
-                    lambda_smooth * batch_smooth_loss +
-                    lambda_phys * batch_phys_loss
-                )
-
-                batch_loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.network.parameters(), max_norm=2.0)
-                opt_stage2.step()
-
-                train_data_loss += float(batch_data_loss.item())
-                train_smooth_loss += float(batch_smooth_loss.item())
-                train_phys_loss += float(batch_phys_loss.item())
-                train_total_loss += float(batch_loss.item())
-                num_batches += 1
-
-            train_data_loss /= max(1, num_batches)
-            train_smooth_loss /= max(1, num_batches)
-            train_phys_loss /= max(1, num_batches)
-            train_total_loss /= max(1, num_batches)
-
-            # Validation
-            model.network.eval()
-            with torch.no_grad():
-                vyp = model.network(X_val_t)
-                vyp = vyp[0] if isinstance(vyp, tuple) else vyp
-                val_data_loss = float(torch.mean((vyp - y_val_t) ** 2).item())
-                val_smooth_loss = float(smoothness_fn(vyp, is_scaled=True).item())
-                val_phys_loss_t, _ = physics_loss_fn(model.network)
-                val_phys_loss = float(val_phys_loss_t.item())
-
-                val_total_loss = (
-                    val_data_loss +
-                    lambda_smooth * val_smooth_loss +
-                    lambda_phys * val_phys_loss
-                )
-
-            lr_curr = opt_stage2.param_groups[0]['lr']
-            sched_stage2.step(val_total_loss)
-
-            record = {
-                'epoch': global_epoch,
-                'stage': 2,
-                'train_data_loss': train_data_loss,
-                'train_smooth_loss': train_smooth_loss,
-                'train_phys_loss': train_phys_loss,
-                'train_total_loss': train_total_loss,
-                'val_data_loss': val_data_loss,
-                'val_smooth_loss': val_smooth_loss,
-                'val_phys_loss': val_phys_loss,
-                'val_total_loss': val_total_loss,
-                'lr': lr_curr,
-            }
-            all_records.append(record)
-
-            if verbose and (ep == 1 or ep % 10 == 0 or ep == stage2_epochs):
-                print(
-                    f"[Stage 2] Epoch {ep:03d} | "
-                    f"Train Loss: {train_total_loss:.4f} (Data: {train_data_loss:.4f}, Phys: {train_phys_loss:.4f}) | "
-                    f"Val Loss: {val_total_loss:.4f} (Data: {val_data_loss:.4f}, Phys: {val_phys_loss:.4f}) | "
-                    f"LR: {lr_curr:.2e}"
-                )
-
-            if es_stage2(val_total_loss, model.network):
-                if verbose:
-                    print(f"[Stage 2] Early stopping triggered at epoch {ep}. Restoring calibrated model weights.")
-                break
-
-        es_stage2.restore(model.network)
-
-    history_df = pd.DataFrame(all_records)
-    return model, history_df
+    head = [p for n, p in net.named_parameters() if 'final_mapping' in n]
+    for n, p in net.named_parameters():
+        p.requires_grad = 'final_mapping' in n
+    recs = _run_stage(net, bundle, 1, head_epochs, head_lr, weight_decay, batch_size, patience,
+                      physics_loss_fn, lambda_phys, None, 0.0, None, head, device, verbose)
+    for p in net.parameters():
+        p.requires_grad = True
+    recs += _run_stage(net, bundle, 2, full_epochs, full_lr, weight_decay, batch_size, patience,
+                       physics_loss_fn, lambda_phys, None, 0.0, [(anchor, lambda_anchor)], None,
+                       device, verbose, epoch_offset=len(recs))
+    return model, pd.DataFrame(recs)

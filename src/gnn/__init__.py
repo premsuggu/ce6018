@@ -1,54 +1,25 @@
 """
-Seismic Graph Neural Network (GNN) module for earthquake ground motion prediction.
-Supports lazy loading so pure data/metric utilities can be imported without eager PyG dependencies.
+Seismic Graph Neural Network (GNN) for earthquake ground motion prediction.
+Lazy attribute loading keeps data / metric utilities importable without eagerly
+importing torch_geometric model code.
 """
 
-__all__ = [
-    "PSA_COLS",
-    "FULL_NGA_PSA_COLS",
-    "NUM_PERIODS",
-    "get_intersection_periods",
-    "clean_nga_flatfile",
-    "clean_india_resp",
-    "build_seismic_graphs",
-    "build_india_graphs",
-    "split_seismic_graphs",
-    "compute_normalization_stats",
-    "create_dataloaders",
-    "SeismicGNN",
-    "SeismicGNN_3Layer",
-    "load_seismic_gnn",
-    "DualMSELoss",
-    "PhysicsPINNLoss",
-    "AnchorLoss",
-    "EarlyStopping",
-    "train_gnn",
-    "finetune_pinn",
-    "evaluate_gnn",
-    "compute_residuals",
-    "decompose_sigma",
-    "per_period_metrics",
-]
+_DATASET = ["PSA_COLS", "FULL_NGA_PSA_COLS", "NUM_PERIODS", "NODE_FEATURES", "EDGE_FEATURES",
+            "get_intersection_periods", "clean_nga_flatfile", "clean_india_resp", "build_graphs",
+            "build_seismic_graphs", "build_india_graphs", "split_graphs_by_events", "split_seismic_graphs",
+            "compute_normalization_stats", "create_dataloaders", "CLASS_MEAN_VS30"]
+_MODEL = ["SeismicGNN", "SeismicGNN_3Layer", "load_seismic_gnn", "save_gnn_checkpoint"]
+_LOSS = ["DualMSELoss", "PhysicsPINNLoss", "AnchorLoss", "gnn_scenario_fn"]
+_TRAINER = ["EarlyStopping", "train_gnn", "finetune_pinn", "train_gnn_transfer"]
+_METRICS = ["predict_gnn", "evaluate_gnn", "compute_residuals", "decompose_sigma", "per_period_metrics"]
+
+__all__ = _DATASET + _MODEL + _LOSS + _TRAINER + _METRICS
 
 
 def __getattr__(name: str):
-    if name in [
-        "PSA_COLS", "FULL_NGA_PSA_COLS", "NUM_PERIODS", "get_intersection_periods",
-        "clean_nga_flatfile", "clean_india_resp", "build_seismic_graphs", "build_india_graphs",
-        "split_seismic_graphs", "compute_normalization_stats", "create_dataloaders",
-    ]:
-        from . import dataset
-        return getattr(dataset, name)
-    elif name in ["SeismicGNN", "SeismicGNN_3Layer", "load_seismic_gnn"]:
-        from . import model
-        return getattr(model, name)
-    elif name in ["DualMSELoss", "PhysicsPINNLoss", "AnchorLoss"]:
-        from . import loss
-        return getattr(loss, name)
-    elif name in ["EarlyStopping", "train_gnn", "finetune_pinn"]:
-        from . import trainer
-        return getattr(trainer, name)
-    elif name in ["evaluate_gnn", "compute_residuals", "decompose_sigma", "per_period_metrics"]:
-        from . import metrics
-        return getattr(metrics, name)
+    for mod, names in [("dataset", _DATASET), ("model", _MODEL), ("loss", _LOSS),
+                       ("trainer", _TRAINER), ("metrics", _METRICS)]:
+        if name in names:
+            import importlib
+            return getattr(importlib.import_module(f".{mod}", __name__), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

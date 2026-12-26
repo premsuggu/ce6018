@@ -1,0 +1,85 @@
+{
+ "n_records": 2200,
+ "n_events": 61,
+ "psa_rmse_ln": 0.9135844882418546,
+ "psa_rmse_log10": 0.3967647019958436,
+ "psa_bias_ln": 0.1468246379009536,
+ "psa_r2_per_period": 0.8637400223695292,
+ "psa_r2_pooled": 0.8873367784480524,
+ "pga_rmse_ln": 0.9192095083471742,
+ "pga_rmse_log10": 0.3992076171881788,
+ "pga_bias_ln": 0.21993465715061902,
+ "pga_r2": 0.8632066748482748,
+ "pga_tau": 0.565350793960599,
+ "pga_phi": 0.7346615395317206,
+ "pga_sigma": 0.9270108402273393,
+ "psa_tau_mean": 0.5908323551930721,
+ "psa_phi_mean": 0.7486233153891053,
+ "psa_sigma_mean": 0.9570286154844487,
+ "model": "gnn",
+ "cfg": {
+  "k": 8,
+  "lr": 0.018043311207136262,
+  "weight_decay": 0.0002661901888489054,
+  "batch_size": 16,
+  "hidden1": 256,
+  "hidden2": 64
+ },
+ "lambda_phys": 10.0,
+ "n_params": 640155,
+ "train_time_s": 10268.6,
+ "physics": {
+  "P1_distance_decay": 1.0,
+  "P2_distance_curvature": 0.9996855692344414,
+  "P3_magnitude_scaling": 1.0,
+  "P5_magnitude_distance_scaling": 0.9912338373876836,
+  "P4_magnitude_saturation": 0.996969696969697,
+  "P6_site_amplification": 1.0,
+  "P7_short_period_limit": 0.9994047619047619,
+  "mean_pass_rate": 0.9981848379280833
+ },
+ "lambda_search": [
+  {
+   "lambda": 0.3,
+   "val_rmse_ln": 0.7724821860934369,
+   "min_pass_rate": 0.9304003214259624,
+   "compliant": false
+  },
+  {
+   "lambda": 1.0,
+   "val_rmse_ln": 0.7726363078808806,
+   "min_pass_rate": 0.9523809523809523,
+   "compliant": false
+  },
+  {
+   "lambda": 3.0,
+   "val_rmse_ln": 0.7783676228712878,
+   "min_pass_rate": 0.9773436440103107,
+   "compliant": false
+  },
+  {
+   "lambda": 10.0,
+   "val_rmse_ln": 0.7790622967188706,
+   "min_pass_rate": 0.9912338373876836,
+   "compliant": true
+  },
+  {
+   "lambda": 30.0,
+   "val_rmse_ln": 0.7823725671881135,
+   "min_pass_rate": 0.9959482587687716,
+   "compliant": true
+  },
+  {
+   "lambda": 100.0,
+   "val_rmse_ln": 0.7878273563159388,
+   "min_pass_rate": 0.9973075357690743,
+   "compliant": true
+  },
+  {
+   "lambda": 300.0,
+   "val_rmse_ln": 0.7932028808034397,
+   "min_pass_rate": 0.9995277751688008,
+   "compliant": true
+  }
+ ]
+}

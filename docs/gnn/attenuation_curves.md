@@ -1,5 +1,8 @@
 # Ground Motion Attenuation Curves & Empirical Benchmarking
 
+> **History (v1).** The attenuation-plot issues described here were fixed in v1; v2 draws all models through `src/plotting/comparison.py::plot_attenuation_models` from Rjb = 1 km (near-source saturation visible). Kept for history.
+
+
 ## 1. Overview & Conceptual Foundations
 
 ### What is an Attenuation Curve?

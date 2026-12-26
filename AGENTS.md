@@ -1,114 +1,85 @@
 # AGENTS.md - Ground Motion Prediction (ce6018)
 
 ## Project Overview
-Earthquake ground motion prediction using deep learning (TabNet, ANN, GAN, VAE, LSTM, BNN). Predicts PGA and spectral accelerations (SA) from source/site parameters (Mw, Rjb, Vs30, etc.).
+Earthquake ground motion models (GMMs) with deep learning. Two current model families, **TabNet**
+and an edge-conditioned **GNN** (`NNConv`), predict ln PGA and ln PSA at 90 periods (0.01–4 s)
+from Rjb, Vs30, Mw and fault mechanism. Both are trained on NGA-West2 and transferred to the
+Himalaya (`dataset/India_ResP.csv`) under one shared, physics-informed protocol.
 
-## Actual Repository Structure
+## Repository Structure
 ```
-src/plotting/          # Universal plotting suite (ONLY active Python source)
-src/tabnet/            # TabNet code 
-src/gnn/               # Graph Neural Network code
-results/               # Model checkpoints (.zip, .pt) + generated plots
-dataset/               # NGA-West2 (Excel), Himalaya (CSV)
-others/                # Legacy notebooks, training scripts, Optuna trials
-docs/                  # Documentation directory (contains legacy documentation)
-gnn_nga.ipynb          # GNN training & evaluation pipeline notebook (on NGA-West2)
-tabnet_nga.ipynb       # TabNet training & evaluation pipeline notebook (on NGA-West2)
+src/common/        # SHARED: features & PSA periods, data cleaning, event splits, GMM physics rules
+src/evaluation/    # SHARED: metrics (ln units, two R² definitions), mixed-effects sigma, physics audit
+src/pipelines/     # nga.py / himalaya.py: tuning, training, scoring (same protocol for both models)
+                   # predictors.py / artifacts.py: uniform predict interface, checkpoint loaders
+src/tabnet/        # TabNet: dataset (log10 targets), model I/O, physics adapter, trainers (incl. transfer)
+src/gnn/           # GNN: graph building, SeismicGNN, physics adapter, trainers (incl. transfer)
+src/plotting/      # comparison.py (model-agnostic, preferred) + older per-model plots + legacy CLI
+tests/             # pytest suite mirroring src/ (+ integration audit of saved checkpoints)
+results/models/v2/ # current checkpoints: tabnet_nga.zip, gnn_nga.pt, tabnet_him.zip, gnn_him.pt
+results/comparison/, results/splits/, results/tuning/, results/plots/v2/
+dataset/           # NGA-West2 (Excel), India_ResP (CSV, used for Himalaya), HimData-2 (CSV, legacy)
+docs/comparison/   # protocol, physics constraints, results, work log  (start here)
+docs/gnn/, docs/tabnet/  # model-specific documentation and work logs
+others/            # untracked legacy notebooks (GNN.ipynb, tabnet_old/, ...)
+tabnet_nga.ipynb, gnn_nga.ipynb, tabnet_him.ipynb, gnn_him.ipynb, compare_models.ipynb
 ```
 
 ## Datasets Guide
-
-The repository houses global and regional ground motion records in `dataset/`:
-
-### 1. Available Datasets
-* **NGA-West2 Global Flatfile** (`dataset/Updated_NGA_West2_Flatfile_RotD50_d050_public_version.xlsx`):
-  - **Scale & Shape:** 21,540 records across 274 columns (~44 MB).
-  - **Primary Purpose:** Main source dataset and base for Graph Neural Network (GNN) graph construction.
-  - **Key Fields:** Event ID (`EQID`), Station ID (`Station ID  No.`), geographic coordinates (`Station Latitude`, `Station Longitude`), source magnitude (`Earthquake Magnitude`), distances (`Joyner-Boore Dist. (km)`, `ClstD (km)`), site velocity (`Vs30 (m/s) selected for analysis`), mechanism (`Mechanism Based on Rake Angle`), and spectral accelerations (`PGA (g)`, `PGV (cm/sec)`, `T0.010S` to `T20.000S`).
-  - **Spatial Coordinates:** Contains station latitudes and longitudes, enabling spatial graph edge construction (Haversine metric).
-* **Himalayan Regional Dataset** (`dataset/HimData-2.csv`):
-  - **Scale & Shape:** 773 records, 36 columns (149 earthquake events, 235 stations).
-  - **Primary Purpose:** Target dataset for regional transfer learning.
-  - **Key Fields:** `RSN`, `EQID`, `Station_Code`, `Magnitude`, `Fault_Mechanisc`, `depth`, `Joyner_Boore_Rjb`, `Soil_site_class` (A to E), `PGA`, and spectral periods (`T0.010S` to `T5.000S`).
-  - **Note:** Lacks station latitude/longitude coordinates (only station codes).
-* **India Residuals Dataset** (`dataset/India_ResP.csv`):
-  - **Scale & Shape:** 588 records, 102 columns (113 earthquake events, 204 stations).
-  - **Key Fields:** `EvID`, `Stcode`, `M`, `RJB`, `Repi`, `Vs30Sc`, `FM_Type`, `PGA`, `PGV`, spectral accelerations `D_T0.01` to `D_T...`.
-
-### 2. GNN Graph Formulation & Screening Instructions (Reference: `others/gnn/GNN.ipynb`)
-For GNN modeling, tabular event-station data is converted into spatial graphs:
-* **Graph Entity:** One graph = One earthquake event (`EQID`).
-* **Nodes:** Recording stations that captured that specific event.
-* **Node Features (8D):** `[Rjb, log_Rjb, Vs30, log_Vs30, Mw, fault_SS, fault_RS, fault_NM]` ($R_{jb}$ clipped at 0.01 to prevent $\ln(0)$).
-* **Spatial Edges:** Constructed using K-Nearest Neighbors ($k=4$) on station coordinates (`Station Latitude`, `Station Longitude`) with the spherical Haversine metric.
-* **Edge Attributes (3D):** `[ΔRjb, ΔVs30, D_haversine_km]` (undirected graph, mean-reduced).
-* **Target Variables:** Natural log $\ln(\text{PSA})$ across periods (`[N, NUM_PERIODS]`) and $\ln(\text{PGA})$ (`[N, 1]`). *Important:* The GNN uses natural log ($\ln$), whereas older TabNet models used $\log_{10}$.
-* **Event-Level Filtering:** Only earthquake events with $\ge 4$ valid recording stations are retained (screens down to 269 graphs and 15,264 total station node recordings).
-* **Event-Based Data Splitting:** Graph splits must be performed at the **event level** (e.g. 70% train / 15% val / 15% test on unique graphs), NEVER at the station node level, to prevent intra-event spatial data leakage.
-
-### 3. How to Inspect & Explore the Datasets
-When writing code or exploring:
-* **Always use fast Excel reading:** For the ~44 MB NGA-West2 file, use `pd.read_excel(path, engine='calamine')` (orders of magnitude faster than standard `openpyxl`).
-* **Check missing/sentinel values:** Raw earthquake flatfiles contain sentinel values like `-999` for missing depths, fault mechanisms, or spectral periods. Always screen out `-999` and non-positive targets before log transforms.
-* **Inspect Event Station Distribution:** Run `df.groupby('EQID').size()` to see station density per event before constructing graph topologies.
-
+* **NGA-West2** (`dataset/Updated_NGA_West2_Flatfile_RotD50_d050_public_version.xlsx`): 21,540 records,
+  274 columns. Read with `pd.read_excel(path, engine='calamine')`. After screening
+  (`src/common/data.py::clean_nga`): **15,477 records, 403 events**.
+  Mechanism codes (`Mechanism Based on Rake Angle`): **0 = strike-slip, 1 = normal, 2 = reverse,
+  3 = reverse-oblique, 4 = normal-oblique** (→ SS / NM / RS / RS / NM). `-999` = missing.
+* **India_ResP** (`dataset/India_ResP.csv`): **the Himalayan target dataset** (more periods than
+  HimData-2). 588 records, 113 events; 90 periods `D_T0.01`…`D_T4` (renamed to `T0.010S`…), PGA in g;
+  no station coordinates; Vs30 only as class (A/B/C → 1500 / 1067.7 / 523.1 m/s); 94 % thrust.
+  After screening: 587 records (one has no site class).
+* **HimData-2** (`dataset/HimData-2.csv`): 773 records, legacy; not used by current pipelines.
 
 ## Key Commands
-
-### Run plotting suite (evaluates any model)
 ```bash
-# 1. Edit src/plotting/config.py:
-#    ACTIVE_MODEL_PATH = 'results/models/tabnet/source_model.zip'
-#    MODEL_TYPE = 'tabnet'   # tabnet, ann, lstm, gan, bnn, cgan, vae, cvae, pca_ann
-#    DATASET_TYPE = 'nga'    # nga, him
-
-# 2. Run all plots:
-python src/plotting/run_plots.py
-
-# 3. Or individual plots:
-python src/plotting/spectra.py
-python src/plotting/resid.py
-python src/plotting/att.py
-python src/plotting/explain.py
+python -m src.pipelines.nga --model all --trials 20   # NGA: tune, train (2 stages + physics), test
+python -m src.pipelines.himalaya --model all           # India: 5-fold CV + final regional models
+python -m pytest tests                                 # unit + integration (audits saved checkpoints)
 ```
-
-### Model checkpoints location
-- TabNet source: `results/models/tabnet/source_model.zip`
-- TabNet transfer: `results/models/tabnet/final_transfer_model.zip`
-- ANN: `results/models/ann/ann_model.pt`
-- More in `tabnetv2/` and `others/current/`
-
-## Verified Dependencies (from config.py imports)
-- `pytorch-tabnet`, `torch`, `torch-geometric` (for GNN)
-- `scikit-learn`, `pandas`, `numpy`, `matplotlib`
-- `shap`, `python-calamine` (fast Excel), `optuna`
+Notebooks load the saved artifacts (`RETRAIN = False`) and regenerate figures in `results/plots/v2/`.
 
 ## Critical Gotchas
+1. **Use the shared modules.** Features, cleaning, splits, physics and metrics live in `src/common` and
+   `src/evaluation`; do not re-implement them per model (that is how the GNN fault-code bug arose).
+2. **TabNet targets are log10, GNN targets are ln**; predictors (`src/pipelines/predictors.py`) always
+   return ln. All reported metrics are ln (log10 RMSE given alongside).
+3. **Splits are by event** and saved in `results/splits/`; never split by record.
+4. **Transfer models keep the source (NGA) normalisation** (inputs, edges and targets) so they start at
+   the NGA predictions.
+5. **GNN graphs** link stations by (Rjb, Repi) for both datasets (India has no coordinates); single-station
+   events are edgeless graphs. NNConv memory scales with hidden1 × hidden2 × edges (4 GB GPU: batch ≤ 16).
+6. **pytorch-tabnet**: `virtual_batch_size` is set on the instance before `_set_network()` and stored in
+   the metadata JSON. Physics probes run the network in eval mode (Ghost BatchNorm).
+7. No requirements file: torch, torch-geometric, pytorch-tabnet, scikit-learn, pandas, numpy, matplotlib,
+   python-calamine, optuna, nbformat/nbconvert (notebooks).
+8. `src/plotting/config.py` + `run_plots.py` are a **legacy** CLI (record-level split, old model zoo);
+   they do not evaluate the v2 models.
 
-1. **No requirements.txt/pyproject.toml** - install from imports in `src/plotting/config.py`
-2. **src/tabnet/ and src/gnn/ are EMPTY** - training code is in `others/` notebooks (`him_tabnet.ipynb`, `tabnet_src.ipynb`, GNN.ipynb)
-3. **README.md describes planned structure** - does not match actual code layout
-4. **Plotting expects specific model interfaces** - see `config.py:144-276` for supported `MODEL_TYPE` values and loading logic
-5. **Transfer models need NGA scaler** - `config.py:113-120` shows special handling for Himalaya transfer models
-6. **Windows paths in config.py** - uses backslashes (`results\\tabnet\\source_model.zip`)
-
-## Physics Constraints (must preserve in any new model)
-- Distance decay: monotonic decrease + convex curvature in log-log
-- Magnitude scaling: monotonic increase + concave curvature (saturation)
-- Near-field pairwise magnitude ordering
+## Physics Constraints (enforced for every model; see docs/comparison/physics_constraints.md)
+Zero-margin hinges on synthetic probes, identical for TabNet and GNN (`src/common/physics.py`):
+P1 ∂lnY/∂lnR ≤ 0 · P2 ∂²lnY/∂(lnR)² ≤ 0 (**concave** in log-log: near-source saturation + anelastic
+attenuation) · P3 ∂lnY/∂M ≥ 0 · P4 ∂²lnY/∂M² ≤ 0 for M ≥ 6 · P5 magnitude gap non-decreasing with R ·
+P6 ∂lnY/∂lnVs30 ≤ 0 where site response is linear · P7 PSA(0.01 s) ≈ PGA.
+Fault-mechanism ordering is **not** constrained (empirical, not physics).
 
 ## Documentation Reference
-- `docs/PLOTTING.md` - plotting suite usage
-- `docs/TABNET.md` - TabNet transfer learning workflow
-- `docs/physics_finetuning_guide.md` - PINN loss details (anchor + physics regularization)
-- `docs/ANN.md`, `docs/BNN.md`, etc. - other model guides (Irrelevant for current work)
+- `docs/comparison/`: README (results), protocol, physics_constraints, work_log
+- `docs/gnn/`, `docs/tabnet/`: model-specific guides and work logs
+- `docs/report.md`: October 2026 audit that motivated the v2 rework
+- `docs/legacy_docs/`: older model zoo (ANN, BNN, ...), not relevant to current work
 
-## Historical Context 
-**Completed:** TabNet transfer learning (NGA-West2 → Himalaya) with physics-informed loss enforcing distance decay, magnitude scaling, and magnitude ordering. Solved scaler mismatch and anchor_loss bugs. Old code archived in `others/` and `docs/tabnet_old/`.
-
-## Future Roadmap 
-- **Phase A (GNN):** Build graph construction + spatial convolutions in `src/gnn/` using PyTorch Geometric
-- **Phase B (TabNet from scratch):** Testing and training TabNet again (from start) on the available datasets for improving model.
+## Historical Context
+v1 (to Oct 2026): separate TabNet and GNN pipelines with different splits, metrics and physics losses;
+a GNN fault-code shift, a TabNet magnitude-loss bug and non-physical margins/fault ordering (see
+docs/report.md §14). v2 (Dec 2026): shared protocol, corrected encoding, GMM-only physics, tuned models,
+5-fold CV for the Himalaya.
 
 ## Agent Guidelines
 

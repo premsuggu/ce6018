@@ -1,5 +1,13 @@
 # SeismicGNN Architecture Guide
 
+> **v2 (Dec 2026).** The architecture below is unchanged, but the sizes are now tuned with Optuna under the
+> shared protocol (`results/tuning/gnn_nga_best.json`): **hidden1 = 256, hidden2 = 64, k = 8 neighbours,
+> lr = 0.018, weight decay 2.7e-4, batch 16 graphs**, SiLU, mean aggregation, 90 PSA outputs. Edge attributes are
+> `[|ΔRjb|, |ΔVs30|, |ΔRepi|]` (not haversine km, see [graph_formulation.md](graph_formulation.md)).
+> `load_seismic_gnn` infers depth and sizes from the checkpoint weights. Memory note: `edge_nn2` emits a
+> hidden1 × hidden2 matrix per edge, so memory grows with hidden1 · hidden2 · edges per batch.
+
+
 This document explains the neural network architecture implemented in [`src/gnn/model.py`](../../src/gnn/model.py), directly adhering to the architecture formulated in [`others/gnn/GNN.ipynb`](../../others/gnn/GNN.ipynb).
 
 ---

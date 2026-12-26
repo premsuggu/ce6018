@@ -9,12 +9,14 @@ from .dataset import (
     PSA_COLS,
     TARGET_COLS,
     TabNetDataBundle,
+    bundle_from_split,
+    clean_india_tabular,
     clean_nga_tabular,
     period_to_float,
     prepare_nga_tabnet_bundle,
     split_tabular_events,
 )
-from .loss import LogDomainMSELoss, SpectralSmoothnessLoss, TabNetPhysicsLoss
+from .loss import LogDomainMSELoss, SpectralSmoothnessLoss, TabNetPhysicsLoss, tabnet_scenario_fn
 from .metrics import (
     compute_tabnet_residuals,
     evaluate_tabnet_predictions,
@@ -26,7 +28,7 @@ from .model import (
     predict_tabnet,
     save_tabnet_bundle,
 )
-from .trainer import EarlyStopping, train_tabnet_staged, train_tabnet_with_physics
+from .trainer import EarlyStopping, ParamAnchor, train_tabnet_staged, train_tabnet_transfer, train_tabnet_with_physics
 
 __all__ = [
     'PSA_COLS',
@@ -36,6 +38,8 @@ __all__ = [
     'CLASS_MEAN_VS30',
     'period_to_float',
     'clean_nga_tabular',
+    'clean_india_tabular',
+    'bundle_from_split',
     'split_tabular_events',
     'TabNetDataBundle',
     'prepare_nga_tabnet_bundle',
@@ -46,9 +50,12 @@ __all__ = [
     'LogDomainMSELoss',
     'SpectralSmoothnessLoss',
     'TabNetPhysicsLoss',
+    'tabnet_scenario_fn',
     'EarlyStopping',
     'train_tabnet_with_physics',
     'train_tabnet_staged',
+    'train_tabnet_transfer',
+    'ParamAnchor',
     'evaluate_tabnet_predictions',
     'compute_tabnet_residuals',
     'per_period_tabnet_metrics',

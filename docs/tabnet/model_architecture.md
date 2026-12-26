@@ -1,5 +1,11 @@
 # TabNet Model Architecture for Seismic Ground Motion Prediction
 
+> **v2 (Dec 2026).** Hyper-parameters are now tuned with Optuna under the shared protocol
+> (`results/tuning/tabnet_nga_best.json`): **n_d = n_a = 32, n_steps = 4, γ = 1.02, n_independent = 3,
+> n_shared = 2, momentum = 0.38, λ_sparse = 3.5e-5, lr = 0.0127, batch 128, virtual batch 128,
+> weight decay 1.8e-5**. The table below describes the v1 defaults and the role of each parameter.
+
+
 This document provides a detailed breakdown of the **TabNet** architecture implemented in [`src/tabnet/model.py`](../../src/tabnet/model.py) for predicting multi-period pseudo-spectral accelerations ($\text{PSA}$) and peak ground acceleration ($\text{PGA}$).
 
 ---

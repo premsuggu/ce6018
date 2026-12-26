@@ -1,65 +1,51 @@
-# GNN Graph Formulation & Data Screening Guide
+# Graph formulation and data screening (v2)
 
-This document provides a detailed explanation of how raw tabular earthquake records are screened and transformed into spatial graphs in [`src/gnn/dataset.py`](../../src/gnn/dataset.py).
+Code: [`src/gnn/dataset.py`](../../src/gnn/dataset.py), built on the shared cleaners in
+[`src/common/data.py`](../../src/common/data.py).
 
----
+## 1. One graph per earthquake
 
-## 1. Input Screening Criteria
+| Element | Definition |
+|---|---|
+| Graph | one earthquake (`EQID`) |
+| Nodes | the stations that recorded it |
+| Node features (8) | `[Rjb, ln Rjb, Vs30, ln Vs30, Mw, fault_SS, fault_RS, fault_NM]` (Rjb clipped at 0.01 km) |
+| Neighbours | k nearest stations in (Rjb, Repi) space, Euclidean, km (k is tuned; default 4) |
+| Edge attributes (3) | `[|ΔRjb|, |ΔVs30|, |ΔRepi|]`, undirected, mean-reduced |
+| Targets | `y_psa` = ln PSA `[N, 90]` (0.01–4 s), `y_pga` = ln PGA `[N, 1]` |
+| Bookkeeping | `eq_id` (int), `record_id` (tensor, concatenates when batched), `station_id` (list) |
 
-Raw earthquake flatfiles (such as NGA-West2) contain records with missing physical measurements, negative sentinel values (e.g. `-999`), or unphysical values. `clean_nga_flatfile` applies the following filters:
+```python
+from src.gnn.dataset import clean_nga_flatfile, build_graphs
+df = clean_nga_flatfile(pd.read_excel(NGA_PATH, engine='calamine'))
+graphs = build_graphs(df, k=4)      # 403 graphs, 15,477 nodes
+```
 
-1. **Sentinel Value Removal:** Any record where $M_w$, $R_{jb}$, $R_{rup}$, $V_{s30}$, PGA, PGV, or any of the 106 target PSA periods is `-999` or `NaN` is dropped.
-2. **Physical Bounds:**
-   * Moment magnitude: $4.0 \le M_w \le 7.9$.
-   * Joyner-Boore distance: $0 \le R_{jb} \le 1000\text{ km}$.
-   * Station coordinates: Valid latitude and longitude (non-null).
-3. **Strict Positivity:**
-   * $R_{rup} > 0$, $V_{s30} > 0$, $\text{PGA} > 0$, $\text{PGV} > 0$, and $\text{PSA}(T) > 0$ for all periods $T$.
-4. **Distance Singularity Avoidance:**
-   * Fault-trace stations can have $R_{jb} = 0$. To prevent $\ln(0) = -\infty$, $R_{jb}$ is clipped: $R_{jb} \leftarrow \max(R_{jb}, 0.01)$.
-5. **Fault Mechanism Encoding:**
-   * Numeric mechanism based on rake angle is one-hot encoded into three binary flags:
-     * Strike-Slip (`fault_SS`): `1.0` if mechanism code == 1, else `0.0`.
-     * Normal (`fault_NM`): `1.0` if mechanism code == 2, else `0.0`.
-     * Reverse / Thrust (`fault_RS`): `1.0` if mechanism code == 3, else `0.0`.
+### What changed from v1 and why
 
----
+| v1 | v2 | Reason |
+|---|---|---|
+| Fault flags `1→SS, 2→NM, 3→RS` | NGA convention `0→SS, {1,4}→NM, {2,3}→RS` (shared with TabNet) | v1 was shifted by one code: 57 % of records (all strike-slip plus normal-oblique) had no flag, normal faults were labelled SS and reverse faults NM |
+| NGA neighbours by haversine distance between station coordinates; India by (Rjb, Repi) | Both by (Rjb, Repi); third edge feature \|ΔRepi\| for both | India_ResP has no coordinates. With different edge meanings, the transferred backbone would read India's \|ΔRepi\| as "km between stations" |
+| Events with < 4 stations dropped (269 of 403 NGA events kept) | All events kept; single-station events are edgeless graphs | TabNet and the GNN can then be tested on identical records. With no edges, `NNConv` reduces to its root (node-wise) transform |
+| Random shuffle of graphs for splitting | Shared event split (`results/splits/nga_split.json`) via `split_graphs_by_events` | Same train/val/test events as TabNet |
+| Coordinates and PGV > 0 required | Not required (not model inputs) | Same record set as TabNet; station coordinates are kept only for the map plot |
 
-## 2. Spatial Graph Topology
+## 2. Screening rules (shared with TabNet)
 
-### Nodes
-Each node represents an individual ground motion recording station for that earthquake event:
-* **Node Feature Vector (8D):**
-  $$\mathbf{x}_i = \left[ R_{jb}, \ln(R_{jb}), V_{s30}, \ln(V_{s30}), M_w, \text{fault\_SS}, \text{fault\_RS}, \text{fault\_NM} \right]$$
+A record is dropped if any of the following holds:
+* a `-999` sentinel or NaN in Mw, Rjb, Repi, Rrup, Vs30, PGA, mechanism or any of the 90 PSA periods;
+* Mw outside 4.0–7.9, or Rjb outside 0–1000 km;
+* Rrup, Repi, Vs30, PGA or any PSA ≤ 0.
 
-### Edges
-Spatial proximity between stations is determined using K-Nearest Neighbors ($k=4$) on station coordinates ($\text{lat}_i, \text{lon}_i$) with the spherical Haversine metric:
-$$d_{\text{haversine}}(i, j) = 2 R_{\text{earth}} \arcsin \left( \sqrt{\sin^2\left(\frac{\Delta \text{lat}}{2}\right) + \cos(\text{lat}_i)\cos(\text{lat}_j)\sin^2\left(\frac{\Delta \text{lon}}{2}\right)} \right)$$
-where $R_{\text{earth}} = 6371.0\text{ km}$.
+Result: **15,477 records from 403 events** (NGA-West2). India_ResP gives **587 records from
+113 events**: one record without a site class is dropped instead of being given an arbitrary
+Vs30. Vs30 is taken from the class: A = 1500, B = 1067.7, C = 523.1 m/s.
 
-* **Edge Attribute Vector (3D):**
-  $$\mathbf{e}_{ij} = \left[ |R_{jb, i} - R_{jb, j}|, |V_{s30, i} - V_{s30, j}|, d_{\text{haversine}}(i, j) \right]$$
-* **Undirected Reduction:**
-  The graph is converted to an undirected topology using `to_undirected(..., reduce='mean')` to ensure bidirectional message flow while averaging edge attributes.
+## 3. Normalisation
 
-### Target Vectors
-* **PSA Target:** Natural log of pseudo-spectral accelerations:
-  $$\mathbf{y}_{\text{psa}, i} = \ln\left( \text{PSA}_i \right) \in \mathbb{R}^{90} \quad (\text{or } \mathbb{R}^{106} \text{ on full NGA-West2})$$
-  Harmonized to the exact 90-period intersection ($T = 0.010\text{ s}$ to $4.000\text{ s}$) between NGA-West2 and the regional Indian catalog (`India_ResP.csv`).
-* **PGA Target:** Natural log of peak ground acceleration:
-  $$\mathbf{y}_{\text{pga}, i} = \ln\left( \text{PGA}_i \right) \in \mathbb{R}^{1}$$
-
-> [!NOTE]
-> **Regional Himalayan Graph Compilation:**
-> For regional datasets without station latitude/longitude (`India_ResP.csv`), [`build_india_graphs`](../../src/gnn/dataset.py#L442) compiles spatial graphs by evaluating K-Nearest Neighbors on rupture distance space $[R_{jb}, R_{\text{epi}}]$ with edge attributes $[|\Delta R_{jb}|, |\Delta V_{s30}|, |\Delta R_{\text{epi}}|]$. Full details are documented in [transfer_learning.md](transfer_learning.md).
-
----
-
-## 3. Event-Level Splitting & Leakage Prevention
-
-A critical principle in seismological modeling is **event-level dataset partitioning**:
-* In `split_seismic_graphs`, the dataset is shuffled and split strictly by whole earthquake graphs (`EQID`):
-  * **Train Set:** 70% of unique earthquake events.
-  * **Validation Set:** 15% of unique earthquake events.
-  * **Test Set:** 15% of unique earthquake events.
-* **Why Node-Level Splitting is Prohibited:** If station recordings from the same earthquake were randomly divided into train and test sets, the model would leak event-specific source parameters (stress drop, hypocentral depth, radiation pattern) between sets, artificially inflating test scores while failing on unseen earthquakes.
+`compute_normalization_stats(train_graphs)` computes means and standard deviations of node
+features, edge attributes and both targets from the training graphs only. Input and edge
+statistics are stored as model buffers (they travel with the checkpoint); target statistics
+are stored in the checkpoint dict. For transfer learning, the *source* statistics are kept,
+so the regional model starts exactly at the NGA model's predictions.

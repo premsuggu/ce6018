@@ -376,3 +376,13 @@ Following the initial transfer learning runs on the Indian Strong-Motion dataset
 - Added `test_him_saved_model_physics` in [`tests/gnn/test_him_pipeline.py`](../../tests/gnn/test_him_pipeline.py) validating distance decay monotonicity, magnitude ordering, site class amplification, and 90/90 fault mechanism ordering on `results/models/gnn/seismic_gnn_him.pt`.
 - Executed full test suite: **25/25 passed** (`pytest tests`).
 
+## Milestone: v2 rework (shared protocol, GMM physics), Dec 2026
+
+See [docs/comparison/work_log.md](../comparison/work_log.md) for the full log and
+[docs/comparison/README.md](../comparison/README.md) for results. GNN-specific changes:
+- fault codes fixed (0 = SS, {1,4} = NM, {2,3} = RS); (Rjb, Repi) edges for NGA and India; all events kept
+  (single-station = edgeless); constant-feature std = 1; architecture inferred on load;
+- physics penalty replaced by the shared P1–P7 rules (no fault ordering), with randomised probes;
+- Optuna-tuned (256×64, k = 8); NGA test PSA ln-RMSE 0.914, R² 0.864, all rules ≥ 99 %;
+- Himalaya transfer (5-fold CV) R² per period 0.52, PGA 0.47 (v1: 0.10 / ≈0 on a 9-event holdout);
+- mixed-effects σ: τ ≈ 0.59, φ ≈ 0.75 (the v1 τ 0.90 / φ 0.18 split was an artefact).

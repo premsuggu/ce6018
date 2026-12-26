@@ -27,7 +27,9 @@ def mock_raw_flatfile():
         'Station Longitude': [-118.0, -118.1, -118.2, -118.3, -119.0, -119.1, -119.2, -119.3, -118.0],
         'PGA (g)': [0.15, 0.10, 0.25, 0.05, 0.30, 0.20, 0.15, 0.10, 0.05],
         'PGV (cm/sec)': [15.0, 10.0, 25.0, 5.0, 30.0, 20.0, 15.0, 10.0, 5.0],
-        'Mechanism Based on Rake Angle': [1.0, 1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 1.0, 1.0],  # 1=SS, 2=NM, 3=RS
+        'Mechanism Based on Rake Angle': [0.0, 0.0, 1.0, 2.0, 0.0, 1.0, 3.0, 4.0, 0.0],  # NGA: 0=SS,1=NM,2=RS,3=RO,4=NO
+        'Record Sequence Number': list(range(1, 10)),
+        'EpiD (km)': [12.0, 22.0, 5.0, 42.0, 17.0, 27.0, 37.0, 47.0, 12.0],
         'Station ID  No.': [101, 102, 103, 104, 201, 202, 203, 204, 301],
     }
     # Add dummy PSA columns
@@ -58,6 +60,17 @@ def test_clean_nga_flatfile_screening(mock_raw_flatfile):
     for col in ['fault_SS', 'fault_NM', 'fault_RS']:
         assert col in df_clean.columns
         assert set(df_clean[col].unique()).issubset({0.0, 1.0})
+
+
+def test_nga_mechanism_codes_follow_ngawest2_convention():
+    """0=strike-slip, 1=normal, 2=reverse, 3=reverse-oblique, 4=normal-oblique."""
+    from src.common.features import encode_nga_mechanism
+    flags = encode_nga_mechanism(pd.Series([0, 1, 2, 3, 4]))
+    assert flags['fault_SS'].tolist() == [1, 0, 0, 0, 0]
+    assert flags['fault_NM'].tolist() == [0, 1, 0, 0, 1]
+    assert flags['fault_RS'].tolist() == [0, 0, 1, 1, 0]
+    # every record carries exactly one mechanism
+    assert (flags.sum(axis=1) == 1).all()
 
 
 def test_split_seismic_graphs():

@@ -1,0 +1,12 @@
+{
+ "best_params": {
+  "k": 8,
+  "lr": 0.018043311207136262,
+  "weight_decay": 0.0002661901888489054,
+  "batch_size": 16,
+  "hidden1": 256,
+  "hidden2": 64
+ },
+ "best_value": 0.16112105745100405,
+ "n_trials": 20
+}

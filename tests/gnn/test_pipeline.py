@@ -36,7 +36,7 @@ def sample_flatfile():
 
     for eqid in range(1, 7):
         mw = 5.0 + (eqid % 3) * 0.8
-        mech = float((eqid % 3) + 1)
+        mech = float(eqid % 3)  # NGA codes 0=SS, 1=NM, 2=RS
         base_lat = 34.0 + eqid * 0.5
         base_lon = -118.0 - eqid * 0.5
 
@@ -59,6 +59,8 @@ def sample_flatfile():
                 'PGV (cm/sec)': pga * 50.0,
                 'Mechanism Based on Rake Angle': mech,
                 'Station ID  No.': station_counter,
+                'Record Sequence Number': station_counter,
+                'EpiD (km)': rjb + 5.0,
             }
             station_counter += 1
 
